@@ -1456,21 +1456,6 @@ function buildExportSnapshot() {
   };
 }
 
-function updateExportStatus() {
-  const sub = el('export-status-sub');
-  if (!sub) return;
-  const snap = buildExportSnapshot();
-  if (!snap.ready) {
-    sub.classList.remove('ready');
-    sub.textContent = 'Run a city search or map prediction above to unlock full CSV & PDF reports';
-    return;
-  }
-  sub.classList.add('ready');
-  const genTxt = snap.sim ? `${snap.sim.totSolar.toFixed(1)} kWh/day` : `${snap.dailyPoaKwh} kWh/m² POA`;
-  const savTxt = snap.sim ? ` · Est. ${snap.currencySym}${snap.sim.monthlySaving.toLocaleString()}/mo saved` : '';
-  sub.textContent = `✓ Ready to export: ${snap.place} · ${snap.kwp} kWp · ${genTxt}${savTxt}`;
-}
-
 /* ── Export CSV (Structured Excel-Ready Report) ──────────── */
 function exportCSV() {
   const snap = buildExportSnapshot();
@@ -2052,7 +2037,6 @@ function renderSimulationUI(sim, poaSunHours) {
 
   sysConfig.lastSimResult = sim;
   renderSimpleUsageChart(sim.times, sim.solarKw, sim.loadKw, sim.battSoc, sysConfig.batteryKwh > 0);
-  updateExportStatus();
 }
 
 function initDefaultUsageChart() {
@@ -2085,7 +2069,6 @@ function renderStaticSpecsOnly() {
       `<strong style="color:#F8FAFC">Select a city above</strong> or click on the map below to calculate location-specific daily &amp; monthly solar generation for your <span style="color:#FBBF24;font-weight:700">${kwp.toFixed(1)} kWp</span> array.`;
   }
   initDefaultUsageChart();
-  updateExportStatus();
 }
 
 function updateSimpleUsageSimulation() {
