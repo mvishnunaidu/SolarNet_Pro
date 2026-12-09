@@ -162,5 +162,80 @@ class SolarNetProTestCase(unittest.TestCase):
         self.assertGreater(data.get('daily_solar_kwh', 0), 0)
         self.assertGreater(data.get('annual_saving', 0), 0)
 
+    def test_13_nighttime_zero_irradiance(self):
+        """Test POST /api/predict enforces 0 W/m2 when the sun is below the horizon."""
+        for hr in (0, 2, 23):
+            payload = {
+                'temperature': 78, 'pressure': 29.8, 'humidity': 65,
+                'wind_dir': 180, 'speed': 5, 'hour': hr, 'day': 15,
+                'month': 6, 'year': 2026, 'lat': 13.6288, 'lon': 79.4192,
+                'tz_name': 'Asia/Kolkata'
+            }
+            response = self.client.post('/api/predict', json=payload)
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertEqual(data['random_forest'], 0.0)
+            self.assertEqual(data['xgboost'], 0.0)
+            self.assertEqual(data['ensemble'], 0.0)
+
+    def test_14_null_and_dst_safety(self):
+        """Test null/empty inputs, invalid dates, and DST nonexistent hours never crash."""
+        r1 = self.client.post('/api/predict', json={
+            'temperature': None, 'pressure': '', 'humidity': None,
+            'month': 2, 'day': 31, 'hour': 2, 'year': 2026,
+            'lat': 40.713, 'lon': -74.006, 'tz_name': 'America/New_York'
+        })
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.get_json()['ensemble'], 0.0)
+
+        r2 = self.client.post('/api/system-simulation', json={
+            'panel_count': None, 'panel_watt': '', 'daily_load_kwh': None
+        })
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.get_json()['total_kwp'], 4.0)
+
+    def test_15_southern_hemisphere_forecast(self):
+        """Test Southern Hemisphere 24-hr profile has valid finite POA and 0 night irradiance."""
+        import math
+        response = self.client.post('/api/hourly-prediction', json={
+            'lat': -33.869, 'lon': 151.209,
+            'panel_tilt': 30.0, 'panel_azimuth': 0.0, 'month': 12
+        })
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        poa = data.get('poa_ensemble_predictions', [])
+        self.assertEqual(len(poa), 24)
+        self.assertTrue(all(math.isfinite(v) and v >= 0.0 for v in poa))
+        self.assertEqual(poa[0], 0.0)
+        self.assertGreater(data.get('peak_value', 0), 300.0)
+
+    def test_16_city_suggest_endpoint(self):
+        """Test GET /api/city-suggest returns only Indian city suggestions and handles empty query."""
+        r_empty = self.client.get('/api/city-suggest?q=')
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertEqual(r_empty.get_json().get('suggestions'), [])
+
+        r_hyd = self.client.get('/api/city-suggest?q=Hyd')
+        self.assertEqual(r_hyd.status_code, 200)
+        sugs = r_hyd.get_json().get('suggestions', [])
+        self.assertGreater(len(sugs), 0)
+        self.assertTrue(any('hyderabad' in s['name'].lower() for s in sugs))
+        self.assertTrue(all(s.get('country') == 'IN' for s in sugs))
+
+        r_lon = self.client.get('/api/city-suggest?q=London')
+        self.assertEqual(r_lon.status_code, 200)
+        lon_sugs = r_lon.get_json().get('suggestions', [])
+        self.assertTrue(all(s.get('country') == 'IN' for s in lon_sugs))
+
+    def test_17_reverse_geocode_endpoint(self):
+        """Test GET /api/reverse-geocode returns valid place/coordinate structure."""
+        r = self.client.get('/api/reverse-geocode?lat=13.6288&lon=79.4192')
+        self.assertEqual(r.status_code, 200)
+        data = r.get_json()
+        self.assertIn('place', data)
+        self.assertIn('label', data)
+        self.assertEqual(data.get('lat'), 13.6288)
+        self.assertEqual(data.get('lon'), 79.4192)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

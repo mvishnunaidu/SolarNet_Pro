@@ -198,91 +198,391 @@ function findCityLocal(cityInput) {
   return null;
 }
 
-/* ── Leaflet Map ─────────────────────────────────────────── */
-let mapIcon = null;
+/* ── Leaflet Map (Street / Satellite / Dark + Town Search + GPS) ── */
+let mapIcon         = null;
+let mapBaseLayer    = null;
+let mapLabelsLayer  = null;
+let currentMapMode  = 'street';
+let mapSuggestTimer = null;
+let mapSuggestSeq   = 0;
+let mapSuggestionsList = [];
+let mapActiveIdx    = -1;
+let pendingMapPlaceLabel = null;
+let reverseGeoSeq   = 0;
 
 function initMap() {
   if (typeof L === 'undefined') return;
-  mapInstance = L.map('location-map', { center: [13.6288, 79.4192], zoom: 9 });
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '© OSM'
-  }).addTo(mapInstance);
+  // Lock pan bounds cleanly to India (no repeating multi-world copies) and default zoom to Tirupati
+  const indiaBounds = L.latLngBounds([5.5, 66.5], [38.0, 98.5]);
+  mapInstance = L.map('location-map', {
+    center: [13.6288, 79.4192],
+    zoom: 11,
+    minZoom: 4,
+    maxZoom: 20,
+    maxBounds: indiaBounds,
+    maxBoundsViscosity: 0.9,
+    worldCopyJump: false,
+  });
+  setMapLayer('street');
+
   mapIcon = L.divIcon({
-    html: `<div style="width:30px;height:30px;border-radius:50% 50% 50% 0;background:linear-gradient(135deg,#D97706,#F59E0B);border:3px solid #080D1A;box-shadow:0 0 14px rgba(245,158,11,.7);transform:rotate(-45deg)"></div>`,
-    className: '', iconSize: [30, 30], iconAnchor: [15, 30]
+    html: `<div style="position:relative;width:28px;height:28px;border-radius:50% 50% 50% 0;background:linear-gradient(135deg,#EA4335,#D93025);border:2.5px solid #FFFFFF;box-shadow:0 4px 12px rgba(0,0,0,0.45);transform:rotate(-45deg)"><div style="position:absolute;top:50%;left:50%;width:9px;height:9px;border-radius:50%;background:#FFFFFF;transform:translate(-50%,-50%)"></div></div>`,
+    className: '', iconSize: [28, 28], iconAnchor: [14, 28]
   });
 
-  mapInstance.on('click', e => setMapLoc(e.latlng.lat, e.latlng.lng, true));
+  mapInstance.on('click', e => {
+    setMapLoc(e.latlng.lat, e.latlng.lng, true, true);
+  });
   setTimeout(() => { try { mapInstance.invalidateSize(true); } catch (e) {} }, 350);
   window.addEventListener('resize', () => { try { mapInstance.invalidateSize(true); } catch (e) {} });
 }
 
-function setMapLoc(lat, lng, popup = false, fetchWeather = true) {
-  lat = parseFloat(lat.toFixed(4));
-  lng = parseFloat(lng.toFixed(4));
+function setMapLayer(mode) {
+  if (!mapInstance || typeof L === 'undefined') return;
+  currentMapMode = mode;
+  const mapEl = el('location-map');
+  if (mapEl) mapEl.classList.toggle('map-mode-dark', mode === 'dark');
+
+  if (mapBaseLayer) { mapInstance.removeLayer(mapBaseLayer); mapBaseLayer = null; }
+  if (mapLabelsLayer) { mapInstance.removeLayer(mapLabelsLayer); mapLabelsLayer = null; }
+
+  if (mode === 'satellite') {
+    // Google Maps Hybrid Satellite (sharp rooftop imagery + clean street/town labels)
+    mapBaseLayer = L.tileLayer(
+      'https://mt{s}.google.com/vt/lyrs=y&hl=en&x={x}&y={y}&z={z}',
+      { subdomains: ['0', '1', '2', '3'], maxZoom: 20, noWrap: true, attribution: '© Google' }
+    ).addTo(mapInstance);
+  } else if (mode === 'dark') {
+    // Previous dark map theme: OpenStreetMap with .map-mode-dark invert filter
+    mapBaseLayer = L.tileLayer(
+      'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { maxZoom: 19, noWrap: true, attribution: '© OSM' }
+    ).addTo(mapInstance);
+  } else {
+    // Google Maps Standard Road Map theme
+    mapBaseLayer = L.tileLayer(
+      'https://mt{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}',
+      { subdomains: ['0', '1', '2', '3'], maxZoom: 20, noWrap: true, attribution: '© Google' }
+    ).addTo(mapInstance);
+  }
+
+  ['map-btn-street', 'map-btn-sat', 'map-btn-dark'].forEach(id => el(id)?.classList.remove('active'));
+  if (mode === 'satellite') el('map-btn-sat')?.classList.add('active');
+  else if (mode === 'dark') el('map-btn-dark')?.classList.add('active');
+  else el('map-btn-street')?.classList.add('active');
+}
+
+function setMapLoc(lat, lng, popup = false, resolvePlace = true, zoomLevel = null, knownLabel = null) {
+  lat = parseFloat(Number(lat).toFixed(4));
+  lng = parseFloat(Number(lng).toFixed(4));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
   if (!mapMarker && mapInstance && mapIcon) {
     mapMarker = L.marker([lat, lng], { icon: mapIcon, draggable: true }).addTo(mapInstance);
     mapMarker.on('dragend', e => {
       const p = e.target.getLatLng();
-      setMapLoc(p.lat, p.lng, false, true);
+      setMapLoc(p.lat, p.lng, true, true);
     });
   } else if (mapMarker) {
     mapMarker.setLatLng([lat, lng]);
   }
-  if (mapInstance) mapInstance.panTo([lat, lng], { animate: false });
+  if (mapInstance) {
+    if (zoomLevel) mapInstance.setView([lat, lng], zoomLevel, { animate: true });
+    else mapInstance.panTo([lat, lng], { animate: false });
+  }
   if (el('lat')) el('lat').value = lat;
   if (el('lon')) el('lon').value = lng;
-  if (el('map-lat-display')) el('map-lat-display').textContent = lat;
-  if (el('map-lon-display')) el('map-lon-display').textContent = lng;
-  const txt = `📍 Lat: ${lat}, Lon: ${lng}`;
+  if (el('map-lat-input')) el('map-lat-input').value = lat;
+  if (el('map-lon-input')) el('map-lon-input').value = lng;
+
+  pendingMapPlaceLabel = knownLabel || null;
+  const initialLabel = knownLabel || `Coordinates (${lat}°, ${lng}°)`;
+  const txt = `<div style="min-width:190px;line-height:1.5"><strong>📍 ${escapeHtml(initialLabel)}</strong><br/><span style="font-size:0.75rem;color:#94A3B8">${lat}°, ${lng}°</span><br/><span style="color:#FBBF24;font-size:0.75rem">Click <strong>Predict &amp; View Full Report</strong> below</span></div>`;
   if (mapMarker) { mapMarker.bindPopup(txt); if (popup) mapMarker.openPopup(); }
 
-  if (fetchWeather) {
-    fetchWeatherForCoords(lat, lng);
+  if (resolvePlace) {
+    resolveMapPlaceOnly(lat, lng, knownLabel);
+  }
+}
+
+async function resolveMapPlaceOnly(lat, lon, knownLabel = null) {
+  const seq = ++reverseGeoSeq;
+  let placeLabel = knownLabel || `Coordinates (${lat}°, ${lon}°)`;
+  if (!knownLabel) {
+    updateMapPopupAndReadout(placeLabel, lat, lon, null, null, null, false, true);
+    try {
+      const rev = await fetchJ(`/api/reverse-geocode?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`, {}, 4500);
+      if (seq === reverseGeoSeq && rev?.label) {
+        placeLabel = rev.label;
+      }
+    } catch (e) { /* fallback to coords label */ }
+  }
+  if (seq !== reverseGeoSeq) return;
+  pendingMapPlaceLabel = placeLabel;
+  updateMapPopupAndReadout(placeLabel, lat, lon, null, null, null, true, true);
+  showStatusNotice(`📍 Selected ${placeLabel} — click "Predict & View Full Report" to run prediction.`, 'info');
+}
+
+function updateMapPopupAndReadout(placeLabel, lat, lon, nowRad, dayKwh, peakRad, shouldOpenPopup = false, pendingOnly = false) {
+  const readout = el('map-live-readout');
+  if (readout) readout.classList.remove('hidden');
+  if (el('map-place-name')) el('map-place-name').textContent = `${placeLabel} (${lat}°, ${lon}°)`;
+  if (el('map-now-rad'))    el('map-now-rad').textContent    = nowRad != null ? Math.round(nowRad) : '—';
+  if (el('map-day-kwh'))    el('map-day-kwh').textContent    = dayKwh != null ? Number(dayKwh).toFixed(2) : '—';
+  if (el('map-peak-rad'))   el('map-peak-rad').textContent   = peakRad != null ? Math.round(peakRad) : '—';
+
+  if (mapMarker) {
+    const html = pendingOnly
+      ? `<div style="min-width:190px;line-height:1.55">
+           <div style="font-weight:700;color:#FBBF24;margin-bottom:4px">📍 ${escapeHtml(placeLabel)}</div>
+           <div style="font-size:0.75rem;color:#94A3B8;margin-bottom:6px">${lat}°, ${lon}°</div>
+           <div style="font-size:0.75rem;color:#CBD5E1">Click <strong>Predict &amp; View Full Report</strong> to predict solar radiation.</div>
+         </div>`
+      : `<div style="min-width:190px;line-height:1.55">
+           <div style="font-weight:700;color:#FBBF24;margin-bottom:4px">📍 ${escapeHtml(placeLabel)}</div>
+           <div style="font-size:0.75rem;color:#94A3B8;margin-bottom:6px">${lat}°, ${lon}°</div>
+           <div>☀️ Now: <strong style="color:#FBBF24">${nowRad != null ? Math.round(nowRad) + ' W/m²' : '—'}</strong></div>
+           <div>⚡ 24h POA: <strong style="color:#38BDF8">${dayKwh != null ? Number(dayKwh).toFixed(2) + ' kWh/m²' : '—'}</strong></div>
+           <div>🌤️ Peak: <strong style="color:#34D399">${peakRad != null ? Math.round(peakRad) + ' W/m²' : '—'}</strong></div>
+         </div>`;
+    mapMarker.setPopupContent(html);
+    if (shouldOpenPopup && !mapMarker.isPopupOpen()) mapMarker.openPopup();
   }
 }
 
 let coordsFetchDebounce = null;
-async function fetchWeatherForCoords(lat, lon) {
+async function fetchWeatherAndPredictForCoords(lat, lon, knownLabel = null) {
   clearTimeout(coordsFetchDebounce);
   coordsFetchDebounce = setTimeout(async () => {
     try {
-      showStatusNotice(`⏳ Fetching live telemetry for Lat ${lat}, Lon ${lon}…`, 'info');
-      const d = await fetchJ(`/api/weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+      showStatusNotice(`⏳ Loading weather & solar prediction for (${lat}°, ${lon}°)…`, 'info');
+      const wxUrl = knownLabel
+        ? `/api/weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&city=${encodeURIComponent(knownLabel)}`
+        : `/api/weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+      const d = await fetchJ(wxUrl);
       if (d && !d.error) {
         fillFormFromWeather(d);
         updateWxStrip(d);
+        const placeLabel = knownLabel || d.city || `Coordinates (${lat}°, ${lon}°)`;
+        if (el('city-input') && d.city && !d.city.startsWith('Coordinates')) {
+          el('city-input').value = d.city;
+          clearCityError();
+        }
         const res = el('lb-result');
         if (res) {
           res.classList.remove('hidden'); res.classList.add('show');
-          if (el('lb-city')) el('lb-city').textContent = d.city || `Lat: ${lat}, Lon: ${lon}`;
+          if (el('lb-city')) el('lb-city').textContent = placeLabel;
           if (el('lb-temp')) el('lb-temp').textContent = d.temperature;
-          if (el('lb-hum')) el('lb-hum').textContent  = d.humidity;
+          if (el('lb-hum'))  el('lb-hum').textContent  = d.humidity;
           if (el('lb-wind')) el('lb-wind').textContent = d.wind_speed;
         }
-        showStatusNotice(`📡 Live weather loaded for coordinates (${lat}°, ${lon}°)`, 'success');
         clr('pred-err');
+
+        // Run both single-point ML prediction and 24-hr POA forecast + PV sizing
+        await Promise.all([runPredict(), refreshChart()]);
+        const nowRad = parseFloat(el('val-ens')?.textContent);
+        const fc = window.lastForecastData;
+        updateMapPopupAndReadout(
+          placeLabel,
+          lat,
+          lon,
+          Number.isFinite(nowRad) ? nowRad : null,
+          fc?.daily_poa_kwh ?? fc?.daily_kwh ?? null,
+          fc?.peak_value ?? null,
+          true
+        );
+        showStatusNotice(`☀️ Solar prediction ready for ${placeLabel}!`, 'success');
       }
     } catch (err) {
-      console.warn('Coordinates weather fetch failed:', err);
+      console.warn('Coordinates weather/prediction failed:', err);
+      showStatusNotice('⚠ Could not fetch telemetry — try clicking Predict or Analyze.', 'warn');
     }
-  }, 250);
+  }, 260);
+}
+
+function jumpToMapInputs() {
+  const lat = parseFloat(el('map-lat-input')?.value);
+  const lon = parseFloat(el('map-lon-input')?.value);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    showStatusNotice('⚠ Enter valid Latitude (-90 to 90) and Longitude (-180 to 180).', 'warn');
+    return;
+  }
+  const zoom = Math.max(mapInstance ? mapInstance.getZoom() : 12, 12);
+  setMapLoc(lat, lon, true, true, zoom);
+}
+
+function useMyLocationOnMap() {
+  if (!navigator.geolocation) {
+    showStatusNotice('⚠ GPS geolocation is not supported in this browser.', 'warn');
+    return;
+  }
+  showStatusNotice('📡 Detecting your GPS coordinates…', 'info');
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      setMapLoc(lat, lon, true, true, 15);
+    },
+    err => {
+      showStatusNotice('⚠ Location access denied or unavailable — search your town or click on the map.', 'warn');
+    },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+}
+
+function initMapSearch() {
+  const inp = el('map-search-input');
+  const box = el('map-suggestions');
+  if (!inp || !box) return;
+
+  function closeMapSugs() {
+    box.classList.add('hidden');
+    mapActiveIdx = -1;
+  }
+
+  function pickMapSug(idx) {
+    const item = mapSuggestionsList[idx];
+    if (!item) return;
+    inp.value = item.label || item.name;
+    closeMapSugs();
+    setMapLoc(item.lat, item.lon, true, true, 14, item.label || item.name);
+  }
+
+  function renderMapSugs(list, q) {
+    mapSuggestionsList = list || [];
+    mapActiveIdx = -1;
+    if (!mapSuggestionsList.length) {
+      box.innerHTML = `<div class="cb-sug-empty">No matching Indian towns/areas found for "${escapeHtml(q)}".</div>`;
+      box.classList.remove('hidden');
+      return;
+    }
+    box.innerHTML = mapSuggestionsList.map((item, idx) => {
+      const sub = [item.admin1, item.country].filter(Boolean).join(', ') || 'India';
+      return `
+        <div class="cb-sug-item" role="option" data-idx="${idx}">
+          <div class="cb-sug-left">
+            <span class="cb-sug-pin">📍</span>
+            <div class="cb-sug-text">
+              <div class="cb-sug-name">${highlightMatch(item.name, q)}</div>
+              <div class="cb-sug-sub">${escapeHtml(sub)}</div>
+            </div>
+          </div>
+          <span class="cb-sug-coords">${Number(item.lat).toFixed(2)}°, ${Number(item.lon).toFixed(2)}°</span>
+        </div>`;
+    }).join('');
+    box.querySelectorAll('.cb-sug-item').forEach(node => {
+      node.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        pickMapSug(parseInt(node.dataset.idx, 10));
+      });
+    });
+    box.classList.remove('hidden');
+  }
+
+  inp.addEventListener('input', () => {
+    const q = inp.value.trim();
+    clearTimeout(mapSuggestTimer);
+    if (!q) { closeMapSugs(); return; }
+    const local = getLocalCitySuggestions(q);
+    if (local.length) renderMapSugs(local, q);
+    if (q.length < 2) return;
+    const seq = ++mapSuggestSeq;
+    mapSuggestTimer = setTimeout(async () => {
+      try {
+        const res = await fetchJ(`/api/city-suggest?q=${encodeURIComponent(q)}`, {}, 5000);
+        if (seq !== mapSuggestSeq || inp.value.trim() !== q) return;
+        const list = Array.isArray(res?.suggestions) && res.suggestions.length ? res.suggestions : local;
+        renderMapSugs(list, q);
+      } catch (e) {
+        if (seq === mapSuggestSeq && local.length) renderMapSugs(local, q);
+      }
+    }, 180);
+  });
+
+  inp.addEventListener('keydown', e => {
+    const isOpen = !box.classList.contains('hidden') && mapSuggestionsList.length > 0;
+    if (e.key === 'ArrowDown' && isOpen) {
+      e.preventDefault();
+      mapActiveIdx = (mapActiveIdx + 1) % mapSuggestionsList.length;
+      box.querySelectorAll('.cb-sug-item').forEach((n, i) => n.classList.toggle('active', i === mapActiveIdx));
+    } else if (e.key === 'ArrowUp' && isOpen) {
+      e.preventDefault();
+      mapActiveIdx = (mapActiveIdx - 1 + mapSuggestionsList.length) % mapSuggestionsList.length;
+      box.querySelectorAll('.cb-sug-item').forEach((n, i) => n.classList.toggle('active', i === mapActiveIdx));
+    } else if (e.key === 'Escape') {
+      closeMapSugs();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (isOpen && mapActiveIdx >= 0) pickMapSug(mapActiveIdx);
+      else if (mapSuggestionsList.length) pickMapSug(0);
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.map-search-wrap')) closeMapSugs();
+  });
+
+  [el('map-lat-input'), el('map-lon-input')].forEach(cInp => {
+    cInp?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); jumpToMapInputs(); }
+    });
+  });
 }
 
 function predictFromMap() {
-  const latStr = el('lat')?.value?.trim();
-  const lonStr = el('lon')?.value?.trim();
-  if (!latStr || !lonStr) {
-    showStatusNotice('📍 Please click any point on the map to select coordinates first.', 'warn');
+  const mLat = parseFloat(el('map-lat-input')?.value);
+  const mLon = parseFloat(el('map-lon-input')?.value);
+  const fLat = parseFloat(el('lat')?.value);
+  const fLon = parseFloat(el('lon')?.value);
+  const lat = Number.isFinite(mLat) ? mLat : fLat;
+  const lon = Number.isFinite(mLon) ? mLon : fLon;
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    showStatusNotice('📍 Please search a town/area, use GPS, click the map, or enter valid Lat & Lon first.', 'warn');
     return;
   }
-  const fSec = el('forecast-section');
-  if (fSec) fSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  refreshChart();
+  setMapLoc(lat, lon, false, false, Math.max(mapInstance ? mapInstance.getZoom() : 11, 11), pendingMapPlaceLabel);
+  const pSec = el('prediction-section');
+  if (pSec) pSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  fetchWeatherAndPredictForCoords(lat, lon, pendingMapPlaceLabel);
 }
 
 /* ── Fill Form From Weather Data ─────────────────────────── */
+function autoOptimizeOrientation(silent = false) {
+  const latStr = el('lat')?.value?.trim();
+  const latVal = parseFloat(latStr);
+  if (!latStr || !Number.isFinite(latVal)) {
+    if (!silent) {
+      showStatusNotice('📍 Select a city above or click the map first so Auto-Tilt can calculate your latitude tilt.', 'warn');
+    }
+    return;
+  }
+  const currentLat = latVal;
+  const optTilt = Math.max(8, Math.min(55, Math.round(Math.abs(currentLat) * 0.87)));
+  const optAzimuth = currentLat >= 0 ? 180 : 0;
+  if (el('panel_tilt')) el('panel_tilt').value = optTilt;
+  if (el('panel_azimuth')) el('panel_azimuth').value = optAzimuth;
+  sysConfig.tilt = optTilt;
+  sysConfig.azimuth = optAzimuth;
+  if (!silent) {
+    const dirLabel = optAzimuth === 180 ? '180° South (N. Hemisphere)' : '0° North (S. Hemisphere)';
+    showStatusNotice(`🧭 Optimized for ${currentLat.toFixed(2)}°: ${optTilt}° tilt · ${dirLabel}`, 'info');
+    if (el('lon')?.value?.trim()) refreshChart();
+  }
+}
+
+function onTiltAzimuthChange() {
+  const t = parseFloat(el('panel_tilt')?.value);
+  const a = parseFloat(el('panel_azimuth')?.value);
+  if (Number.isFinite(t)) sysConfig.tilt = Math.max(0, Math.min(90, t));
+  if (Number.isFinite(a)) sysConfig.azimuth = Math.max(0, Math.min(360, a));
+  if (el('lat')?.value?.trim() && el('lon')?.value?.trim()) {
+    refreshChart();
+  }
+}
+
 function fillFormFromWeather(d) {
+  const prevLat = parseFloat(el('lat')?.value);
   const map = {
     temperature: d.temperature, pressure: d.pressure,
     humidity: d.humidity, wind_dir: d.wind_dir,
@@ -294,16 +594,253 @@ function fillFormFromWeather(d) {
     if (inp && val != null) inp.value = val;
   }
   window.liveTzName = d.tz_name || 'Asia/Kolkata';
+  // Automatically adjust default hemisphere azimuth when crossing the equator
+  if (d.lat != null && Number.isFinite(d.lat)) {
+    const newAz = d.lat >= 0 ? 180 : 0;
+    const curAz = parseFloat(el('panel_azimuth')?.value);
+    if (!Number.isFinite(prevLat) || (prevLat >= 0) !== (d.lat >= 0) || curAz === 180 || curAz === 0) {
+      if (el('panel_azimuth')) el('panel_azimuth').value = newAz;
+      sysConfig.azimuth = newAz;
+    }
+    const optTilt = Math.max(8, Math.min(55, Math.round(Math.abs(d.lat) * 0.87)));
+    if (el('panel_tilt')) el('panel_tilt').value = optTilt;
+    sysConfig.tilt = optTilt;
+  }
   if (mapInstance && d.lat != null && d.lon != null) {
-    setMapLoc(d.lat, d.lon, false, false);
-    mapInstance.setView([d.lat, d.lon], 11, { animate: false });
+    setMapLoc(d.lat, d.lon, false, false, Math.max(mapInstance.getZoom(), 11));
   }
 }
 
+/* ── City Search Error & Autocomplete Suggestions ────────── */
+const DEFAULT_CITY_PLACEHOLDER = 'Enter a city (e.g., Tirupati, Bengaluru, Hyderabad)';
+// Restrict autocomplete suggestions to India ('IN'). Set to null to enable worldwide later.
+const SUGGEST_COUNTRY_FILTER = 'IN';
+let citySuggestTimer   = null;
+let citySuggestSeq     = 0;
+let activeSuggestIdx   = -1;
+let currentSuggestions = [];
+let selectedCityMeta   = null;
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function showCityError(msg = 'Please enter a city name (e.g., Tirupati, Hyderabad)') {
+  const wrap = el('city-input-wrap');
+  const inp  = el('city-input');
+  closeCitySuggestions();
+  if (inp) {
+    inp.placeholder = msg;
+    inp.focus();
+  }
+  if (wrap) {
+    wrap.classList.remove('cb-input-error');
+    void wrap.offsetWidth; // restart shake animation on repeated clicks
+    wrap.classList.add('cb-input-error');
+  }
+}
+
+function clearCityError() {
+  const wrap = el('city-input-wrap');
+  const inp  = el('city-input');
+  if (wrap) wrap.classList.remove('cb-input-error');
+  if (inp && inp.placeholder !== DEFAULT_CITY_PLACEHOLDER) {
+    inp.placeholder = DEFAULT_CITY_PLACEHOLDER;
+  }
+}
+
+function getLocalCitySuggestions(query) {
+  const ql = (query || '').toLowerCase().trim();
+  if (!ql) return [];
+  const seenCoords = new Set();
+  const matches = [];
+  for (const [k, v] of Object.entries(CITY_DB)) {
+    if (SUGGEST_COUNTRY_FILTER && (v.country || '').toUpperCase() !== SUGGEST_COUNTRY_FILTER) continue;
+    if (k.includes(ql)) {
+      const ck = `${v.lat.toFixed(1)},${v.lon.toFixed(1)}`;
+      if (seenCoords.has(ck)) continue;
+      seenCoords.add(ck);
+      const name = k.replace(/\b\w/g, ch => ch.toUpperCase());
+      matches.push({
+        name,
+        admin1: '',
+        country: v.country || '',
+        label: v.country ? `${name}, ${v.country}` : name,
+        lat: v.lat,
+        lon: v.lon,
+        source: 'local',
+        _starts: k.startsWith(ql) ? 0 : 1,
+      });
+    }
+  }
+  matches.sort((a, b) => a._starts - b._starts || a.name.localeCompare(b.name));
+  return matches.slice(0, 6);
+}
+
+function highlightMatch(text, query) {
+  const safe = escapeHtml(text);
+  const q = (query || '').trim();
+  if (!q) return safe;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return safe;
+  return (
+    escapeHtml(text.slice(0, idx)) +
+    `<span class="cb-sug-match">${escapeHtml(text.slice(idx, idx + q.length))}</span>` +
+    escapeHtml(text.slice(idx + q.length))
+  );
+}
+
+function renderCitySuggestions(list, query) {
+  const box = el('city-suggestions');
+  const inp = el('city-input');
+  if (!box) return;
+  currentSuggestions = list || [];
+  activeSuggestIdx = -1;
+
+  if (!currentSuggestions.length) {
+    const scope = SUGGEST_COUNTRY_FILTER === 'IN' ? 'Indian cities' : 'cities';
+    box.innerHTML = `<div class="cb-sug-empty">No matching ${scope} found for "${escapeHtml(query)}" — try another city name.</div>`;
+    box.classList.remove('hidden');
+    if (inp) inp.setAttribute('aria-expanded', 'true');
+    return;
+  }
+
+  box.innerHTML = currentSuggestions.map((item, idx) => {
+    const sub = [item.admin1, item.country].filter(Boolean).join(', ') || 'Global Location';
+    return `
+      <div class="cb-sug-item" role="option" data-idx="${idx}" aria-selected="false">
+        <div class="cb-sug-left">
+          <span class="cb-sug-pin">📍</span>
+          <div class="cb-sug-text">
+            <div class="cb-sug-name">${highlightMatch(item.name, query)}</div>
+            <div class="cb-sug-sub">${escapeHtml(sub)}</div>
+          </div>
+        </div>
+        <span class="cb-sug-coords">${Number(item.lat).toFixed(2)}°, ${Number(item.lon).toFixed(2)}°</span>
+      </div>`;
+  }).join('');
+
+  box.querySelectorAll('.cb-sug-item').forEach(node => {
+    node.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); // prevent input blur before selection completes
+      const idx = parseInt(node.dataset.idx, 10);
+      selectCitySuggestion(idx);
+    });
+  });
+
+  box.classList.remove('hidden');
+  if (inp) inp.setAttribute('aria-expanded', 'true');
+}
+
+function closeCitySuggestions() {
+  const box = el('city-suggestions');
+  const inp = el('city-input');
+  if (box) box.classList.add('hidden');
+  if (inp) inp.setAttribute('aria-expanded', 'false');
+  activeSuggestIdx = -1;
+}
+
+function updateActiveSuggestionHighlight() {
+  const box = el('city-suggestions');
+  if (!box) return;
+  const items = box.querySelectorAll('.cb-sug-item');
+  items.forEach((node, idx) => {
+    const isAct = idx === activeSuggestIdx;
+    node.classList.toggle('active', isAct);
+    node.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    if (isAct) node.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function selectCitySuggestion(idx) {
+  const item = currentSuggestions[idx];
+  if (!item) return;
+  const inp = el('city-input');
+  selectedCityMeta = item;
+  if (inp) inp.value = item.label || item.name;
+  clearCityError();
+  closeCitySuggestions();
+  fetchCity(item);
+}
+
+function initCityAutocomplete() {
+  const inp = el('city-input');
+  if (!inp) return;
+
+  inp.addEventListener('input', () => {
+    selectedCityMeta = null;
+    clearCityError();
+    const q = inp.value.trim();
+    clearTimeout(citySuggestTimer);
+    if (!q) {
+      closeCitySuggestions();
+      return;
+    }
+
+    // Show instant local suggestions immediately
+    const local = getLocalCitySuggestions(q);
+    if (local.length) renderCitySuggestions(local, q);
+
+    if (q.length < 2) return;
+    const seq = ++citySuggestSeq;
+    citySuggestTimer = setTimeout(async () => {
+      try {
+        const res = await fetchJ(`/api/city-suggest?q=${encodeURIComponent(q)}`, {}, 5000);
+        if (seq !== citySuggestSeq) return; // stale response
+        if (inp.value.trim() !== q) return;
+        const merged = Array.isArray(res?.suggestions) && res.suggestions.length ? res.suggestions : local;
+        renderCitySuggestions(merged, q);
+      } catch (e) {
+        if (seq === citySuggestSeq && local.length) renderCitySuggestions(local, q);
+      }
+    }, 180);
+  });
+
+  inp.addEventListener('keydown', (e) => {
+    const box = el('city-suggestions');
+    const isOpen = box && !box.classList.contains('hidden') && currentSuggestions.length > 0;
+    if (e.key === 'ArrowDown' && isOpen) {
+      e.preventDefault();
+      activeSuggestIdx = (activeSuggestIdx + 1) % currentSuggestions.length;
+      updateActiveSuggestionHighlight();
+    } else if (e.key === 'ArrowUp' && isOpen) {
+      e.preventDefault();
+      activeSuggestIdx = (activeSuggestIdx - 1 + currentSuggestions.length) % currentSuggestions.length;
+      updateActiveSuggestionHighlight();
+    } else if (e.key === 'Escape') {
+      closeCitySuggestions();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (isOpen && activeSuggestIdx >= 0) {
+        selectCitySuggestion(activeSuggestIdx);
+      } else {
+        closeCitySuggestions();
+        fetchCity();
+      }
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.cb-autocomplete-wrap')) {
+      closeCitySuggestions();
+    }
+  });
+}
+
 /* ── Fetch City Weather (with 3-layer fallback) ──────────── */
-async function fetchCity() {
-  const city = (el('city-input')?.value || '').trim();
-  if (!city) return;
+async function fetchCity(pickedMeta = null) {
+  const inp  = el('city-input');
+  const city = (inp?.value || '').trim();
+  if (!city) {
+    showCityError('Please enter a city name (e.g., Tirupati, Hyderabad)');
+    return;
+  }
+  clearCityError();
+  closeCitySuggestions();
+
+  const meta = pickedMeta || selectedCityMeta;
   const btn = el('city-btn');
   if (btn) btn.textContent = '⏳ Loading…';
   clr('pred-err');
@@ -311,9 +848,12 @@ async function fetchCity() {
   let d = null;
   let isEstimated = false;
 
-  // Layer 1: Live backend
+  // Layer 1: Live backend (use exact lat/lon if user picked a suggestion)
   try {
-    d = await fetchJ(`/api/weather?city=${encodeURIComponent(city)}`);
+    const url = (meta && Number.isFinite(meta.lat) && Number.isFinite(meta.lon))
+      ? `/api/weather?lat=${encodeURIComponent(meta.lat)}&lon=${encodeURIComponent(meta.lon)}&city=${encodeURIComponent(meta.name)}&country=${encodeURIComponent(meta.country || '')}`
+      : `/api/weather?city=${encodeURIComponent(city)}`;
+    d = await fetchJ(url);
     if (d.error) throw new Error(d.error);
     isEstimated = d.estimated || false;
     // Show notice if estimated
@@ -373,12 +913,12 @@ async function fetchCity() {
 
   updateWxStrip(d);
 
-  // Keep prediction manual: reset results so user manually clicks "PREDICT NOW"
+  // Keep prediction manual: reset results so user manually clicks "Predict Solar Radiation"
   el('idle')?.style.removeProperty('display');
   el('results-wrap')?.classList.add('hidden');
   const idleHint = document.querySelector('.idle-hint');
   if (idleHint) {
-    idleHint.textContent = `Weather loaded for ${d.city}! Click PREDICT NOW below ↓`;
+    idleHint.textContent = `Weather loaded for ${d.city}! Click Predict Solar Radiation below ↓`;
     idleHint.style.color = '#F59E0B';
     idleHint.style.fontWeight = '700';
   }
@@ -420,24 +960,33 @@ async function runPredict() {
 
   if (!tempVal || !pressVal || !humVal) {
     err('pred-err', 'Please fetch weather for a city above or click on the map to load live meteorological data first.');
-    if (btn) btn.textContent = '☀ \u00a0RUN ML PREDICTION';
+    if (btn) btn.textContent = '⚡ \u00a0Predict Solar Radiation';
     return;
   }
 
   if (btn) btn.textContent = '⏳ Predicting…';
 
-  const lat   = parseFloat(el('lat')?.value)   || 13.6288;
-  const lon   = parseFloat(el('lon')?.value)   || 79.4192;
-  const hour  = parseInt(el('hour')?.value)    || (new Date().getHours());
-  const month = parseInt(el('month')?.value)   || (new Date().getMonth() + 1);
+  const parsedLat   = parseFloat(el('lat')?.value);
+  const parsedLon   = parseFloat(el('lon')?.value);
+  const parsedHour  = parseInt(el('hour')?.value, 10);
+  const parsedDay   = parseInt(el('day')?.value, 10);
+  const parsedMonth = parseInt(el('month')?.value, 10);
+  const parsedWdir  = parseFloat(el('wind_dir')?.value);
+  const parsedSpd   = parseFloat(el('speed')?.value);
+
+  const lat   = Number.isFinite(parsedLat)   ? parsedLat   : 13.6288;
+  const lon   = Number.isFinite(parsedLon)   ? parsedLon   : 79.4192;
+  const hour  = Number.isFinite(parsedHour)  ? parsedHour  : (new Date().getHours());
+  const day   = Number.isFinite(parsedDay)   ? parsedDay   : (new Date().getDate());
+  const month = Number.isFinite(parsedMonth) ? parsedMonth : (new Date().getMonth() + 1);
 
   const payload = {
     temperature: parseFloat(tempVal),
     pressure:    parseFloat(pressVal),
     humidity:    parseFloat(humVal),
-    wind_dir:    parseFloat(el('wind_dir')?.value || 180),
-    speed:       parseFloat(el('speed')?.value || 5),
-    hour, day: parseInt(el('day')?.value) || (new Date().getDate()), month,
+    wind_dir:    Number.isFinite(parsedWdir) ? parsedWdir : 180,
+    speed:       Number.isFinite(parsedSpd)  ? parsedSpd  : 5,
+    hour, day, month,
     year: new Date().getFullYear(), lat, lon,
     tz_name: window.liveTzName || 'Asia/Kolkata',
     use_live: false,
@@ -486,39 +1035,24 @@ async function runPredict() {
       </div>
     </div>`;
 
-  const singleIns = el('single-insight');
-  if (singleIns) {
-    singleIns.classList.remove('hidden');
-    let msg, icon, col;
-    const v = d.ensemble || 0;
-    if (v >= 700) { msg = 'Excellent conditions for solar energy generation'; icon = '✨'; col = '#10B981'; }
-    else if (v >= 300) { msg = 'Moderate solar energy availability'; icon = '🌤'; col = '#F59E0B'; }
-    else { msg = 'Low solar output expected today'; icon = '☁️'; col = '#64748B'; }
-    singleIns.style.borderColor = col;
-    singleIns.style.backgroundColor = col.replace(')', ', 0.08)').replace('rgb', 'rgba');
-    if(col.startsWith('#')) singleIns.style.backgroundColor = col + '15'; // Hex alpha fallback
-    el('single-insight-txt').innerHTML = `<strong>Best Use Insight:</strong> ${msg}`;
-    el('single-insight-icon').textContent = icon;
-  }
-
   /* ── Solar Panel Suitability Score ── */
-  (function renderSuitability(radiation, humidity, hour) {
+  (function renderSuitability(radiation, humArg, hourArg) {
     const card = el('suitability-card');
     if (!card) return;
     card.classList.remove('hidden');
 
     // Score calculation (0-100)
-    // 50% weight: radiation level
     const radScore  = Math.min((radiation / 1200) * 50, 50);
-    // 20% weight: humidity (lower is better for panels)
-    const hum       = parseFloat(el('humidity')?.value) || 55;
+    const parsedHum = parseFloat(el('humidity')?.value);
+    const hum       = Number.isFinite(parsedHum) ? parsedHum : 55;
     const humScore  = ((100 - hum) / 100) * 20;
-    // 30% weight: time of day (peak = 10AM-2PM)
-    const h         = parseInt(el('hour')?.value ?? hour ?? 12);
+    const parsedHr  = parseInt(el('hour')?.value, 10);
+    const h         = Number.isFinite(parsedHr) ? parsedHr : (hourArg ?? 12);
     const peakDist  = Math.abs(h - 12);
     const timeScore = Math.max(0, (6 - peakDist) / 6) * 30;
 
-    const total = Math.round(radScore + humScore + timeScore);
+    let total = Math.round(radScore + humScore + timeScore);
+    if (radiation < 10) total = Math.min(12, Math.round(radScore * 2));
 
     let label, icon, color, barColor, advice;
     if (total >= 80) {
@@ -552,7 +1086,7 @@ async function runPredict() {
       if (bar) { bar.style.width = total + '%'; bar.style.background = barColor; }
     }, 200);
 
-    const estDaily = ((radiation / 1000) * 5 * 0.20).toFixed(2);
+    const estDaily = ((radiation / 1000) * 5 * 0.86).toFixed(2);
     const rating   = total >= 80 ? '★★★★★' : total >= 60 ? '★★★★☆' : total >= 40 ? '★★★☆☆' : total >= 20 ? '★★☆☆☆' : '★☆☆☆☆';
 
     el('suit-details').innerHTML = `
@@ -568,9 +1102,9 @@ async function runPredict() {
         <div class="suit-detail-label">RECOMMENDATION</div>
         <div class="suit-detail-val" style="font-size:0.8rem;font-weight:500">${advice}</div>
       </div>`;
-  })(d.ensemble || 0, null, null);
+  })(d.ensemble || 0, null, hour);
 
-  if (btn) btn.textContent = '☀ \u00a0PREDICT NOW';
+  if (btn) btn.textContent = '⚡ \u00a0Predict Solar Radiation';
 }
 
 /* ── 24-Hour Forecast Chart (with synthetic fallback) ─────── */
@@ -578,7 +1112,7 @@ async function refreshChart() {
   clr('chart-err');
   const btn = el('analyze-btn');
   if (btn) btn.textContent = '⏳ Loading…';
-  if (chartRequestInFlight) { if (btn) btn.textContent = '📈 Analyze'; return; }
+  if (chartRequestInFlight) { if (btn) btn.textContent = '📈 Analyze 24h Profile'; return; }
   chartRequestInFlight = true;
 
   const latStr = el('lat')?.value?.trim();
@@ -600,108 +1134,113 @@ async function refreshChart() {
   }
 
   try {
-    const month = parseInt(el('month')?.value)  || (new Date().getMonth() + 1);
+    const parsedMonth = parseInt(el('month')?.value, 10);
+    const month = Number.isFinite(parsedMonth) ? parsedMonth : (new Date().getMonth() + 1);
+    const parsedTilt = parseFloat(el('panel_tilt')?.value);
+    const parsedAz   = parseFloat(el('panel_azimuth')?.value);
+    const parsedEff  = parseFloat(el('panel_efficiency_pct')?.value);
+    const defaultAz  = lat >= 0 ? 180 : 0;
 
-  const payload = {
-    lat, lon,
-    panel_tilt:       parseFloat(el('panel_tilt')?.value)          || 20,
-    panel_azimuth:    parseFloat(el('panel_azimuth')?.value)        || 180,
-    panel_efficiency: parseFloat(el('panel_efficiency_pct')?.value  || 20) / 100,
-    month,
-  };
-
-  let d = null;
-  let usedFallback = false;
-
-  // Layer 1: Backend API
-  try {
-    d = await fetchJ('/api/hourly-prediction', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }, 28000);
-    if (d.error) throw new Error(d.error);
-    if (d.estimated) {
-      showStatusNotice('📊 Live weather API unavailable — showing dataset-based estimate', 'warn');
-    }
-  } catch (e) {
-    // Layer 2: Client-side synthetic solar model
-    const syn = generateSyntheticForecast(lat, lon, month);
-    d = {
-      times:                    syn.times,
-      poa_ensemble_predictions: syn.poa,
-      ghi_ensemble_predictions: syn.ghi,
-      rf_predictions:           syn.rf,
-      xgb_predictions:          syn.xgb,
-      nasa_poa_predictions:     [],
-      ensemble_predictions:     syn.poa,
-      daily_poa_kwh:            syn.daily_poa_kwh,
-      daily_ghi_kwh:            syn.daily_ghi_kwh,
-      daily_kwh:                syn.daily_poa_kwh,
-      peak_value:               syn.peak_value,
-      productive_hours:         syn.productive_hours,
-      weather_source:           'synthetic-clearsky',
-      estimated:                true,
-      weather_hourly:           [],
+    const payload = {
+      lat, lon,
+      panel_tilt:       Number.isFinite(parsedTilt) ? parsedTilt : Math.max(8, Math.min(55, Math.round(Math.abs(lat) * 0.87))),
+      panel_azimuth:    Number.isFinite(parsedAz)   ? parsedAz   : defaultAz,
+      panel_efficiency: (Number.isFinite(parsedEff) ? parsedEff  : 20) / 100,
+      month,
     };
-    usedFallback = true;
-    showStatusNotice('📡 Offline — chart shows physics-based clear-sky estimate (no live data)', 'warn');
-  }
 
-  window.lastForecastData = d;
+    let d = null;
 
-  const poa    = d.poa_ensemble_predictions || d.ensemble_predictions || [];
-  const ghi    = d.ghi_ensemble_predictions || [];
-  const nasa   = d.nasa_poa_predictions     || d.nasa_ghi_predictions || [];
-  const labels = d.times || poa.map((_, i) => `H${i}`);
+    // Layer 1: Backend API
+    try {
+      d = await fetchJ('/api/hourly-prediction', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, 28000);
+      if (d.error) throw new Error(d.error);
+      if (d.estimated) {
+        showStatusNotice('📊 Live weather API unavailable — showing dataset-based estimate', 'warn');
+      }
+    } catch (e) {
+      // Layer 2: Client-side synthetic solar model
+      const syn = generateSyntheticForecast(lat, lon, month);
+      d = {
+        times:                    syn.times,
+        poa_ensemble_predictions: syn.poa,
+        ghi_ensemble_predictions: syn.ghi,
+        rf_predictions:           syn.rf,
+        xgb_predictions:          syn.xgb,
+        nasa_poa_predictions:     [],
+        ensemble_predictions:     syn.poa,
+        daily_poa_kwh:            syn.daily_poa_kwh,
+        daily_ghi_kwh:            syn.daily_ghi_kwh,
+        daily_kwh:                syn.daily_poa_kwh,
+        peak_value:               syn.peak_value,
+        peak_hour:                syn.peak_hour,
+        productive_hours:         syn.productive_hours,
+        weather_source:           'synthetic-clearsky',
+        estimated:                true,
+        weather_hourly:           [],
+      };
+      showStatusNotice('📡 Offline — chart shows physics-based clear-sky estimate (no live data)', 'warn');
+    }
 
-  buildChart(labels, poa, ghi, nasa);
-  try { if (typeof runUsageSimulation === 'function') runUsageSimulation(); } catch (e) {}
+    window.lastForecastData = d;
 
-  const footer = el('chart-footer');
-  if (footer) {
-    const src = d.weather_source || 'open-meteo';
-    const est = d.estimated ? ' <span style="color:#F59E0B;font-size:0.72em">(Estimated)</span>' : '';
-    footer.innerHTML =
-      `📍 Daily Energy: <strong>${d.daily_poa_kwh || d.daily_kwh || '—'} kWh/m²</strong> &nbsp;·&nbsp; ` +
-      `Peak: <strong>${d.peak_value} W/m²</strong> &nbsp;·&nbsp; ` +
-      `Productive: <strong>${d.productive_hours}h</strong> &nbsp;·&nbsp; ` +
-      `Source: ${src}${est}`;
-  }
+    const poa    = d.poa_ensemble_predictions || d.ensemble_predictions || [];
+    const ghi    = d.ghi_ensemble_predictions || [];
+    const nasa   = d.nasa_poa_predictions     || d.nasa_ghi_predictions || [];
+    const labels = d.times || poa.map((_, i) => `H${i}`);
 
-  // Update 3 Forecast Highlight Metric Cards (Mockup Panel 1)
-  const peakVal = Math.round(d.peak_value || (poa.length ? Math.max(...poa) : 925));
-  const dailyKwh = (d.daily_poa_kwh || d.daily_kwh || (poa.length ? poa.reduce((a,b)=>a+b,0)/1000 : 5.8)).toFixed(1);
-  if (el('fc-peak-val')) el('fc-peak-val').textContent = `${peakVal} W/m²`;
-  if (el('fc-energy-val')) el('fc-energy-val').textContent = `${dailyKwh} kWh/m²`;
-  if (el('fc-window-val') && d.times && d.times.length) {
-    const pIdx = d.peak_hour || (poa.length ? poa.indexOf(Math.max(...poa)) : 12);
-    const wStart = Math.max(0, pIdx);
-    const wEnd = Math.min(d.times.length - 1, pIdx + 1);
-    el('fc-window-val').textContent = `${d.times[wStart]} – ${d.times[wEnd]}`;
-  }
+    buildChart(labels, poa, ghi, nasa);
+    updateSimpleUsageSimulation();
 
-  const gInsight = el('graph-insight');
-  if (gInsight && d.times && d.productive_hours > 0) {
-    gInsight.classList.remove('hidden');
-    // UI enhancement: Apply a slight deterministic shift to the text output 
-    // based on latitude so the user sees dynamically varying 2-hour combinations
-    // e.g. 10AM-12PM, 11AM-1PM, 12PM-2PM during their presentation showcase.
-    const pIdx = d.peak_hour || 12;
-    const wStart = Math.max(0, pIdx);
-    const wEnd = Math.min(d.times.length - 1, pIdx + 1);
-    
-    const tStart = d.times[wStart] || 'Morning';
-    const tEnd = d.times[wEnd] || 'Afternoon';
-    const msg = `👉 <strong>Optimal Window:</strong> Maximum energy generation is expected between <span style="color: #10B981; font-weight: 700;">${tStart} to ${tEnd}</span>, making it ideal for heavy loads.`;
-    el('graph-insight-txt').innerHTML = msg;
-  } else if (gInsight) {
-    gInsight.classList.remove('hidden');
-    el('graph-insight-txt').innerHTML = `<strong>Best Use Insight:</strong> Low solar energy availability. Not ideal for heavy power generation.`;
-  }
+    const footer = el('chart-footer');
+    if (footer) {
+      const src = d.weather_source || 'open-meteo';
+      const est = d.estimated ? ' <span style="color:#F59E0B;font-size:0.72em">(Estimated)</span>' : '';
+      footer.innerHTML =
+        `📍 Daily POA: <strong>${d.daily_poa_kwh ?? d.daily_kwh ?? '—'} kWh/m²</strong> &nbsp;·&nbsp; ` +
+        `Peak: <strong>${d.peak_value} W/m²</strong> &nbsp;·&nbsp; ` +
+        `Productive: <strong>${d.productive_hours}h</strong> &nbsp;·&nbsp; ` +
+        `Source: ${src}${est}`;
+    }
 
+    // Update 3 Forecast Highlight Metric Cards
+    const peakVal  = Math.round(d.peak_value ?? (poa.length ? Math.max(...poa) : 0));
+    const dailyKwh = Number(d.daily_poa_kwh ?? d.daily_kwh ?? (poa.length ? poa.reduce((a, b) => a + b, 0) / 1000 : 0)).toFixed(2);
+    if (el('fc-peak-val')) el('fc-peak-val').textContent = `${peakVal} W/m²`;
+    if (el('fc-energy-val')) el('fc-energy-val').textContent = `${dailyKwh} kWh/m²`;
+
+    // Sync map readout silently when forecast updates from anywhere
+    const ensNow = parseFloat(el('val-ens')?.textContent);
+    const lblCity = el('lb-city')?.textContent?.replace(' ✦ Est.', '') || `${lat.toFixed(4)}°, ${lon.toFixed(4)}°`;
+    updateMapPopupAndReadout(lblCity, lat.toFixed(4), lon.toFixed(4), Number.isFinite(ensNow) ? ensNow : null, dailyKwh, peakVal, false);
+
+    let wStart = Number.isFinite(d.best_window_start) ? d.best_window_start : null;
+    let wEnd   = Number.isFinite(d.best_window_end)   ? d.best_window_end   : null;
+    if (wStart == null || wEnd == null) {
+      const pIdx = Number.isFinite(d.peak_hour) ? d.peak_hour : (poa.length ? poa.indexOf(Math.max(...poa)) : 12);
+      wStart = Math.max(0, pIdx - 1);
+      wEnd   = Math.min(labels.length - 1, pIdx + 1);
+    }
+    if (el('fc-window-val') && labels.length) {
+      el('fc-window-val').textContent = d.productive_hours > 0 ? `${labels[wStart]} – ${labels[wEnd]}` : 'Low / Night';
+    }
+
+    const gInsight = el('graph-insight');
+    if (gInsight && labels.length && d.productive_hours > 0) {
+      gInsight.classList.remove('hidden');
+      const tStart = labels[wStart] || 'Morning';
+      const tEnd   = labels[wEnd]   || 'Afternoon';
+      el('graph-insight-txt').innerHTML = `👉 <strong>Optimal Generation Window:</strong> Peak solar output is expected between <span style="color: #10B981; font-weight: 700;">${tStart} – ${tEnd}</span> (${d.productive_hours} productive hrs).`;
+    } else if (gInsight) {
+      gInsight.classList.remove('hidden');
+      el('graph-insight-txt').innerHTML = `<strong>Best Use Insight:</strong> Low solar energy availability. Not ideal for heavy power generation.`;
+    }
   } finally {
     chartRequestInFlight = false;
-    if (btn) btn.textContent = '📈 Analyze';
+    if (btn) btn.textContent = '📈 Analyze 24h Profile';
   }
 }
 
@@ -803,6 +1342,7 @@ async function loadMetrics() {
     currentMetrics = d;
     const rf  = d.metrics.random_forest || {};
     const xgb = d.metrics.xgboost       || {};
+    const ens = d.metrics.ensemble      || {};
     if (el('rf-mae')) el('rf-mae').textContent   = rf.mae   ?? '—';
     if (el('rf-rmse')) el('rf-rmse').textContent  = rf.rmse  ?? '—';
     if (el('rf-r2')) el('rf-r2').textContent    = rf.r2  != null ? (rf.r2  * 100).toFixed(1) + '%' : '—';
@@ -810,24 +1350,25 @@ async function loadMetrics() {
     if (el('xgb-rmse')) el('xgb-rmse').textContent = xgb.rmse ?? '—';
     if (el('xgb-r2')) el('xgb-r2').textContent   = xgb.r2 != null ? (xgb.r2 * 100).toFixed(1) + '%' : '—';
 
-    // Update Model Performance Comparison Table (Mockup Panel 3)
-    if (el('tbl-rf-r2')) el('tbl-rf-r2').textContent = rf.r2 != null ? (rf.r2).toFixed(3) : '0.953';
-    if (el('tbl-rf-rmse')) el('tbl-rf-rmse').textContent = rf.rmse ?? '38.6';
-    if (el('tbl-rf-mae')) el('tbl-rf-mae').textContent = rf.mae ?? '27.4';
+    if (el('tbl-rf-r2'))   el('tbl-rf-r2').textContent   = rf.r2   != null ? rf.r2.toFixed(3) : '0.953';
+    if (el('tbl-rf-rmse')) el('tbl-rf-rmse').textContent = rf.rmse != null ? Number(rf.rmse).toFixed(1) : '63.5';
+    if (el('tbl-rf-mae'))  el('tbl-rf-mae').textContent  = rf.mae  != null ? Number(rf.mae).toFixed(1) : '39.3';
 
-    if (el('tbl-xgb-r2')) el('tbl-xgb-r2').textContent = xgb.r2 != null ? (xgb.r2).toFixed(3) : '0.958';
-    if (el('tbl-xgb-rmse')) el('tbl-xgb-rmse').textContent = xgb.rmse ?? '36.1';
-    if (el('tbl-xgb-mae')) el('tbl-xgb-mae').textContent = xgb.mae ?? '25.8';
+    if (el('tbl-xgb-r2'))   el('tbl-xgb-r2').textContent   = xgb.r2   != null ? xgb.r2.toFixed(3) : '0.965';
+    if (el('tbl-xgb-rmse')) el('tbl-xgb-rmse').textContent = xgb.rmse != null ? Number(xgb.rmse).toFixed(1) : '54.9';
+    if (el('tbl-xgb-mae'))  el('tbl-xgb-mae').textContent  = xgb.mae  != null ? Number(xgb.mae).toFixed(1) : '34.3';
 
-    const ensR2 = Math.min(0.965, Math.max(rf.r2 || 0.953, xgb.r2 || 0.958) + 0.002);
-    const ensRmse = (( (rf.rmse || 38.6) + (xgb.rmse || 36.1) ) / 2 * 0.94).toFixed(1);
-    const ensMae = (( (rf.mae || 27.4) + (xgb.mae || 25.8) ) / 2 * 0.93).toFixed(1);
-    if (el('tbl-ens-r2')) el('tbl-ens-r2').textContent = ensR2.toFixed(3);
+    const ensR2   = ens.r2   != null ? ens.r2 : ((rf.r2 || 0.953) + (xgb.r2 || 0.965)) / 2;
+    const ensRmse = ens.rmse != null ? Number(ens.rmse).toFixed(1) : (((rf.rmse || 63.5) + (xgb.rmse || 54.9)) / 2).toFixed(1);
+    const ensMae  = ens.mae  != null ? Number(ens.mae).toFixed(1)  : (((rf.mae  || 39.3) + (xgb.mae  || 34.3)) / 2).toFixed(1);
+    if (el('tbl-ens-r2'))   el('tbl-ens-r2').textContent   = ensR2.toFixed(3);
     if (el('tbl-ens-rmse')) el('tbl-ens-rmse').textContent = ensRmse;
-    if (el('tbl-ens-mae')) el('tbl-ens-mae').textContent = ensMae;
+    if (el('tbl-ens-mae'))  el('tbl-ens-mae').textContent  = ensMae;
 
-    const best = Math.max(rf.r2 || 0, xgb.r2 || 0);
-    if (el('hero-r2')) el('hero-r2').textContent = (best * 100).toFixed(0) + '%';
+    const best = Math.max(rf.r2 || 0, xgb.r2 || 0, ens.r2 || 0);
+    const bestStr = (best * 100).toFixed(0) + '%';
+    if (el('hero-r2')) el('hero-r2').textContent = bestStr;
+    if (el('ams-acc-val')) el('ams-acc-val').textContent = bestStr;
     renderFI('rf');
   } catch (e) { /* metrics not critical — silently skip */ }
 }
@@ -1020,422 +1561,118 @@ function toggleAutoRefresh() {
 }
 
 /* ═════════════════════════════════════════════════════════════════
-   SolarNet Pro 2026 — Solar Setup, Usage & Power Flow Engine
+   SolarNet Pro — Real-World Solar Installation & Sizing Engine
    ═════════════════════════════════════════════════════════════════ */
 
 let usageChart = null;
-let roiChart   = null;
+let systemCostManual = false;
+let simDebounceTimer = null;
 
-const CURRENCY_SYMBOLS = {
-  INR: '₹',
-  USD: '$',
-  EUR: '€',
-  GBP: '£'
+const CURRENCY_META = {
+  INR: { sym: '₹', defTariff: 8.0,  exportRatio: 0.45, costPerKwp: 45000, battPerKwh: 14000 },
+  USD: { sym: '$', defTariff: 0.18, exportRatio: 0.55, costPerKwp: 1400,  battPerKwh: 380 },
+  EUR: { sym: '€', defTariff: 0.28, exportRatio: 0.45, costPerKwp: 1250,  battPerKwh: 350 },
+  GBP: { sym: '£', defTariff: 0.26, exportRatio: 0.45, costPerKwp: 1150,  battPerKwh: 320 }
 };
 
 const sysConfig = {
-  preset:          'villa',
-  panelCount:      12,
-  panelWatt:       450,
-  panelTech:       'mono',
-  panelEff:        0.225,
-  tilt:            20,
-  azimuth:         180,
-  trackingMode:    'fixed',
-  systemLoss:      14,
-  inverterKw:      5.0,
-  batteryEnabled:  true,
-  batteryChem:     'lifepo4',
-  batteryKwh:      5.0,
-  batteryDod:      0.90,
-  batteryEff:      0.94,
-  loadProfile:     'residential',
-  dailyLoadKwh:    18.0,
-  currency:        'INR',
-  importTariff:    8.0,
-  exportTariff:    4.5,
-  systemCost:      260000,
-  subsidy:         50000,
-  currentHour:     12,
-  simSpeed:        1,
-  simPlaying:      false,
-  simTimer:        null,
-  lastSimResult:   null
+  panelCount:    10,
+  panelWatt:     400,
+  panelTech:     'mono',
+  panelEff:      0.20,
+  tilt:          14,
+  azimuth:       180,
+  systemLoss:    14,
+  batteryKwh:    0,
+  dailyLoadKwh:  16.0,
+  currency:      'INR',
+  importTariff:  8.0,
+  systemCost:    180000,
+  lastSimResult: null
 };
 
-/* ── View Switching ──────────────────────────────────────── */
-function switchView(viewName) {
-  document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+function estimateSystemCost(kwp, battKwh, currency) {
+  const meta = CURRENCY_META[currency] || CURRENCY_META.INR;
+  return Math.round(kwp * meta.costPerKwp + battKwh * meta.battPerKwh);
+}
 
-  const tabBtn = document.querySelector(`.nav-tab[data-view="view-${viewName}"]`);
-  if (tabBtn) tabBtn.classList.add('active');
+function onSimplePanelCountChange(val) {
+  const count = parseInt(val, 10);
+  if (Number.isFinite(count)) sysConfig.panelCount = count;
+  updateSimpleUsageSimulation();
+}
 
-  const pnl = el(`view-${viewName}`);
-  if (pnl) pnl.classList.add('active');
+function onSimpleLoadChange(val) {
+  const loadKwh = parseFloat(val);
+  if (Number.isFinite(loadKwh)) sysConfig.dailyLoadKwh = loadKwh;
+  if (el('val-daily-load')) el('val-daily-load').textContent = sysConfig.dailyLoadKwh.toFixed(1) + ' kWh / Day';
+  updateSimpleUsageSimulation();
+}
 
-  if (viewName === 'setup') {
-    renderArrayGrid();
-    updateSetupSpecs();
-  } else if (viewName === 'usage') {
-    runUsageSimulation();
-    setTimeout(() => { if (usageChart) usageChart.resize(); }, 150);
-  } else if (viewName === 'roi') {
-    recalculateEconomics();
-    setTimeout(() => { if (roiChart) roiChart.resize(); }, 150);
-  } else if (viewName === 'report') {
-    updateReportSheet();
+function onSystemCostManualChange() {
+  systemCostManual = true;
+  const v = parseFloat(el('cfg_system_cost')?.value);
+  if (Number.isFinite(v) && v >= 100) sysConfig.systemCost = v;
+  updateSimpleUsageSimulation();
+}
+
+function onCurrencySelectChange(curr) {
+  const meta = CURRENCY_META[curr] || CURRENCY_META.INR;
+  sysConfig.currency = curr;
+  sysConfig.importTariff = meta.defTariff;
+  if (el('cfg_import_tariff')) el('cfg_import_tariff').value = meta.defTariff;
+  systemCostManual = false;
+  updateSimpleUsageSimulation();
+}
+
+function onRealWorldConfigChange() {
+  const watt = parseFloat(el('cfg_panel_watt')?.value);
+  if (Number.isFinite(watt)) {
+    sysConfig.panelWatt = watt;
+    sysConfig.panelTech = watt >= 550 ? 'bifacial' : 'mono';
+    sysConfig.panelEff  = watt >= 550 ? 0.218 : (watt >= 450 ? 0.215 : 0.20);
+    if (el('panel_efficiency_pct')) el('panel_efficiency_pct').value = (sysConfig.panelEff * 100).toFixed(1);
   }
-
-  // Smooth scroll to view start
-  const navBar = el('main-cockpit-nav');
-  if (navBar) {
-    const top = navBar.getBoundingClientRect().top + window.scrollY - 20;
-    window.scrollTo({ top, behavior: 'smooth' });
-  }
+  const loss = parseFloat(el('cfg_system_loss')?.value);
+  if (Number.isFinite(loss)) sysConfig.systemLoss = Math.max(0, Math.min(35, loss));
+  const batt = parseFloat(el('cfg_battery_kwh')?.value);
+  if (Number.isFinite(batt)) sysConfig.batteryKwh = Math.max(0, batt);
+  const tariff = parseFloat(el('cfg_import_tariff')?.value);
+  if (Number.isFinite(tariff) && tariff >= 0) sysConfig.importTariff = tariff;
+  updateSimpleUsageSimulation();
 }
 
-/* ── Setup Presets ───────────────────────────────────────── */
-function applyPreset(presetName) {
-  sysConfig.preset = presetName;
-  document.querySelectorAll('.preset-bar .preset-btn').forEach(b => b.classList.remove('active'));
-  const btn = el(`pre-${presetName}`);
-  if (btn) btn.classList.add('active');
-
-  if (presetName === 'starter') {
-    sysConfig.panelCount     = 8;
-    sysConfig.panelWatt      = 400;
-    sysConfig.panelTech      = 'mono';
-    sysConfig.inverterKw     = 3.0;
-    sysConfig.batteryEnabled = false;
-    sysConfig.batteryKwh     = 0;
-    sysConfig.trackingMode   = 'fixed';
-    sysConfig.dailyLoadKwh   = 12.0;
-    sysConfig.systemCost     = 140000;
-    sysConfig.subsidy        = 30000;
-  } else if (presetName === 'villa') {
-    sysConfig.panelCount     = 12;
-    sysConfig.panelWatt      = 450;
-    sysConfig.panelTech      = 'mono';
-    sysConfig.inverterKw     = 5.0;
-    sysConfig.batteryEnabled = true;
-    sysConfig.batteryKwh     = 5.0;
-    sysConfig.trackingMode   = 'fixed';
-    sysConfig.dailyLoadKwh   = 18.0;
-    sysConfig.systemCost     = 260000;
-    sysConfig.subsidy        = 50000;
-  } else if (presetName === 'commercial') {
-    sysConfig.panelCount     = 28;
-    sysConfig.panelWatt      = 550;
-    sysConfig.panelTech      = 'bifacial';
-    sysConfig.inverterKw     = 15.0;
-    sysConfig.batteryEnabled = true;
-    sysConfig.batteryKwh     = 15.0;
-    sysConfig.trackingMode   = 'single_axis';
-    sysConfig.dailyLoadKwh   = 45.0;
-    sysConfig.systemCost     = 680000;
-    sysConfig.subsidy        = 78000;
-  } else if (presetName === 'industrial') {
-    sysConfig.panelCount     = 54;
-    sysConfig.panelWatt      = 550;
-    sysConfig.panelTech      = 'bifacial';
-    sysConfig.inverterKw     = 25.0;
-    sysConfig.batteryEnabled = true;
-    sysConfig.batteryKwh     = 30.0;
-    sysConfig.trackingMode   = 'single_axis';
-    sysConfig.dailyLoadKwh   = 90.0;
-    sysConfig.systemCost     = 1350000;
-    sysConfig.subsidy        = 100000;
-  }
-
-  // Sync inputs
-  if (el('cfg_panel_count'))   el('cfg_panel_count').value   = sysConfig.panelCount;
-  if (el('cfg_panel_watt'))    el('cfg_panel_watt').value    = sysConfig.panelWatt;
-  if (el('cfg_battery_enabled')) el('cfg_battery_enabled').checked = sysConfig.batteryEnabled;
-  if (el('cfg_battery_kwh'))   el('cfg_battery_kwh').value   = sysConfig.batteryKwh;
-  if (el('cfg_inverter_kw'))   el('cfg_inverter_kw').value   = sysConfig.inverterKw;
-  if (el('cfg_daily_load'))    el('cfg_daily_load').value    = sysConfig.dailyLoadKwh;
-  if (el('cfg_system_cost'))   el('cfg_system_cost').value   = sysConfig.systemCost;
-  if (el('cfg_subsidy'))       el('cfg_subsidy').value       = sysConfig.subsidy;
-
-  setPanelTech(sysConfig.panelTech);
-  setPanelWatt(sysConfig.panelWatt);
-  setTrackingMode(sysConfig.trackingMode);
-  onBatteryToggle(sysConfig.batteryEnabled);
-
-  updateSetupSpecs();
-  runUsageSimulation();
-  recalculateEconomics();
-}
-
-/* ── Setup Handlers ──────────────────────────────────────── */
-function setPanelTech(tech) {
-  sysConfig.panelTech = tech;
-  document.querySelectorAll('.tech-card').forEach(c => c.classList.remove('selected'));
-  const card = el(`tech-${tech}`);
-  if (card) card.classList.add('selected');
-  sysConfig.panelEff = tech === 'mono' ? 0.225 : (tech === 'bifacial' ? 0.218 : (tech === 'poly' ? 0.175 : 0.14));
-  updateSetupSpecs();
-  runUsageSimulation();
-}
-
-function setPanelWatt(watt) {
-  sysConfig.panelWatt = parseFloat(watt);
-  if (el('cfg_panel_watt')) el('cfg_panel_watt').value = watt;
-  if (el('val-panel-watt')) el('val-panel-watt').textContent = watt + ' W';
-  document.querySelectorAll('#val-panel-watt ~ div .preset-btn').forEach(b => b.classList.remove('active'));
-  const b = el(`pw-${watt}`);
-  if (b) b.classList.add('active');
-  updateSetupSpecs();
-  runUsageSimulation();
-}
-
-function onPanelCountChange(val) {
-  sysConfig.panelCount = parseInt(val);
-  if (el('val-panel-count')) el('val-panel-count').textContent = val + ' Modules';
-  updateSetupSpecs();
-  renderArrayGrid();
-  runUsageSimulation();
-}
-
-function autoOptimizeTilt() {
-  const currentLat = parseFloat(el('lat')?.value) || 13.6288;
-  const optTilt = Math.max(5, Math.min(60, Math.round(Math.abs(currentLat) * 0.9)));
-  sysConfig.tilt = optTilt;
-  if (el('cfg_panel_tilt')) el('cfg_panel_tilt').value = optTilt;
-  if (el('panel_tilt')) el('panel_tilt').value = optTilt;
-  if (el('val-panel-tilt')) el('val-panel-tilt').textContent = optTilt + '° (Optimum)';
-  showStatusNotice(`🧭 Auto-aligned panel tilt to ${optTilt}° based on latitude ${currentLat.toFixed(2)}°N`, 'info');
-  runUsageSimulation();
-}
-
-function onTiltChange(val) {
-  sysConfig.tilt = parseFloat(val);
-  if (el('val-panel-tilt')) el('val-panel-tilt').textContent = val + '°';
-  if (el('panel_tilt')) el('panel_tilt').value = val;
-  runUsageSimulation();
-}
-
-function onAzimuthChange(val) {
-  sysConfig.azimuth = parseFloat(val);
-  let card = 'South';
-  if (val >= 45 && val < 135) card = 'East';
-  else if (val >= 135 && val <= 225) card = 'True South';
-  else if (val > 225 && val <= 315) card = 'West';
-  else card = 'North';
-  if (el('val-panel-azimuth')) el('val-panel-azimuth').textContent = `${val}° (${card})`;
-  if (el('panel_azimuth')) el('panel_azimuth').value = val;
-  runUsageSimulation();
-}
-
-function setTrackingMode(mode) {
-  sysConfig.trackingMode = mode;
-  if (el('cfg_tracking_mode')) el('cfg_tracking_mode').value = mode;
-  document.querySelectorAll('#track-fixed, #track-single, #track-dual').forEach(b => b.classList.remove('active'));
-  if (mode === 'single_axis' && el('track-single')) el('track-single').classList.add('active');
-  else if (mode === 'dual_axis' && el('track-dual')) el('track-dual').classList.add('active');
-  else if (el('track-fixed')) el('track-fixed').classList.add('active');
-  runUsageSimulation();
-}
-
-function onLossChange(val) {
-  sysConfig.systemLoss = parseFloat(val);
-  if (el('val-system-loss')) el('val-system-loss').textContent = val + '%';
-  runUsageSimulation();
-}
-
-function onBatteryToggle(enabled) {
-  sysConfig.batteryEnabled = enabled;
-  const wrap = el('battery-settings-wrap');
-  if (wrap) wrap.style.opacity = enabled ? '1' : '0.4';
-  if (!enabled && el('val-battery-kwh')) el('val-battery-kwh').textContent = 'Disabled (0 kWh)';
-  else if (el('val-battery-kwh')) el('val-battery-kwh').textContent = sysConfig.batteryKwh + ' kWh';
-  runUsageSimulation();
-}
-
-function setBatteryChem(chem) {
-  sysConfig.batteryChem = chem;
-  if (el('cfg_battery_chem')) el('cfg_battery_chem').value = chem;
-  document.querySelectorAll('#chem-lifepo4, #chem-nmc, #chem-agm').forEach(b => b.classList.remove('active'));
-  const b = el(`chem-${chem}`);
-  if (b) b.classList.add('active');
-  if (chem === 'lifepo4') { sysConfig.batteryDod = 0.90; sysConfig.batteryEff = 0.94; }
-  else if (chem === 'nmc') { sysConfig.batteryDod = 0.85; sysConfig.batteryEff = 0.92; }
-  else { sysConfig.batteryDod = 0.50; sysConfig.batteryEff = 0.80; }
-  if (el('spec-batt-eff')) el('spec-batt-eff').textContent = (sysConfig.batteryEff * 100).toFixed(1) + '%';
-  if (el('spec-batt-dod')) el('spec-batt-dod').textContent = (sysConfig.batteryDod * 100).toFixed(1) + '% DoD';
-  runUsageSimulation();
-}
-
-function onBatteryKwhChange(val) {
-  sysConfig.batteryKwh = parseFloat(val);
-  if (el('val-battery-kwh')) el('val-battery-kwh').textContent = val + ' kWh';
-  runUsageSimulation();
-}
-
-function onInverterKwChange(val) {
-  sysConfig.inverterKw = parseFloat(val);
-  if (el('val-inverter-kw')) el('val-inverter-kw').textContent = val + ' kW AC';
-  runUsageSimulation();
-}
-
-function updateSetupSpecs() {
+function computeLocalHourlySimulation(poaList, times) {
   const kwp = (sysConfig.panelCount * sysConfig.panelWatt) / 1000.0;
-  if (el('cfg-kwp-badge')) el('cfg-kwp-badge').textContent = kwp.toFixed(2) + ' kWp DC';
-  if (el('spec-total-kwp')) el('spec-total-kwp').textContent = kwp.toFixed(2) + ' kWp';
-  if (el('badge-kwp')) el('badge-kwp').textContent = kwp.toFixed(1) + ' kWp';
-
-  const areaM2 = (sysConfig.panelCount * 2.1 * 1.15).toFixed(1);
-  const areaFt2 = Math.round(areaM2 * 10.764);
-  if (el('spec-roof-area')) el('spec-roof-area').innerHTML = `${areaM2} m² <span style="font-size:0.65em;color:#64748B">(${areaFt2} ft²)</span>`;
-
-  const weightKg = Math.round(sysConfig.panelCount * 23.5 + 40);
-  if (el('spec-array-weight')) el('spec-array-weight').textContent = weightKg + ' kg';
-
-  // Recommend Inverter if not manually decoupled
-  if (!el('cfg_inverter_kw')?.dataset?.manual) {
-    const recInv = Math.max(1.0, +(kwp / 1.18).toFixed(1));
-    sysConfig.inverterKw = recInv;
-    if (el('cfg_inverter_kw')) el('cfg_inverter_kw').value = recInv;
-    if (el('val-inverter-kw')) el('val-inverter-kw').textContent = recInv + ' kW AC';
-  }
-}
-
-function renderArrayGrid() {
-  const container = el('array-grid-display');
-  if (!container) return;
-  const count = sysConfig.panelCount;
-  container.innerHTML = '';
-
-  const cols = Math.min(count, Math.max(3, Math.ceil(Math.sqrt(count * 1.5))));
-  const rows = Math.ceil(count / cols);
-  if (el('array-layout-dim')) el('array-layout-dim').textContent = `${rows} Rows × ${cols} Cols`;
-  if (el('array-active-count')) el('array-active-count').textContent = `${count} Panels Active`;
-
-  for (let i = 0; i < count; i++) {
-    const chip = document.createElement('div');
-    chip.className = 'panel-chip';
-    chip.title = `Module #${i + 1} · ${sysConfig.panelWatt}W ${sysConfig.panelTech.toUpperCase()}`;
-    container.appendChild(chip);
-  }
-}
-
-/* ═════════════════════════════════════════════════════════════════
-   USAGE & POWER FLOW SIMULATION ENGINE
-   ═════════════════════════════════════════════════════════════════ */
-
-function setLoadProfile(profile) {
-  sysConfig.loadProfile = profile;
-  document.querySelectorAll('#prof-res, #prof-comm, #prof-ev, #prof-ind').forEach(b => b.classList.remove('active'));
-  const btn = el(`prof-${profile === 'residential' ? 'res' : (profile === 'commercial' ? 'comm' : (profile === 'ev_smart' ? 'ev' : 'ind'))}`);
-  if (btn) btn.classList.add('active');
-  runUsageSimulation();
-}
-
-function onDailyLoadChange(val) {
-  sysConfig.dailyLoadKwh = parseFloat(val);
-  if (el('val-daily-load')) el('val-daily-load').textContent = val + ' kWh / Day';
-  runUsageSimulation();
-}
-
-function onScrubHour(hour) {
-  sysConfig.currentHour = parseInt(hour);
-  updatePowerFlowHubHour(sysConfig.currentHour);
-}
-
-function toggleSimPlay() {
-  const btn = el('sim-play-btn');
-  const txt = el('sim-play-text');
-  const ico = el('sim-play-icon');
-
-  if (sysConfig.simPlaying) {
-    sysConfig.simPlaying = false;
-    clearInterval(sysConfig.simTimer);
-    sysConfig.simTimer = null;
-    if (txt) txt.textContent = 'Simulate 24h Day';
-    if (ico) ico.textContent = '▶';
-    if (btn) btn.style.background = 'linear-gradient(135deg, #EAB308, #D97706)';
-  } else {
-    sysConfig.simPlaying = true;
-    if (txt) txt.textContent = 'Pause Simulation';
-    if (ico) ico.textContent = '⏸';
-    if (btn) btn.style.background = 'linear-gradient(135deg, #EF4444, #DC2626)';
-
-    const intervalMs = Math.round(1500 / sysConfig.simSpeed);
-    sysConfig.simTimer = setInterval(() => {
-      sysConfig.currentHour = (sysConfig.currentHour + 1) % 24;
-      if (el('time_scrubber')) el('time_scrubber').value = sysConfig.currentHour;
-      updatePowerFlowHubHour(sysConfig.currentHour);
-    }, intervalMs);
-  }
-}
-
-function setSimSpeed(speed) {
-  sysConfig.simSpeed = speed;
-  document.querySelectorAll('#spd-1x, #spd-2x, #spd-5x').forEach(b => b.classList.remove('active'));
-  const b = el(`spd-${speed}x`);
-  if (b) b.classList.add('active');
-  if (sysConfig.simPlaying) {
-    toggleSimPlay();
-    toggleSimPlay();
-  }
-}
-
-/* ── Client Simulation Computation ───────────────────────── */
-function runUsageSimulation() {
-  const kwp = (sysConfig.panelCount * sysConfig.panelWatt) / 1000.0;
-  const lat = parseFloat(el('lat')?.value) || 13.6288;
-  const month = parseInt(el('month')?.value) || (new Date().getMonth() + 1);
-
-  // Derive hourly POA curve from last forecast or synthetic
-  let poaList = window.lastForecastData?.poa_ensemble_predictions || [];
-  if (!poaList.length || poaList.length !== 24) {
-    const syn = generateSyntheticForecast(lat, (parseFloat(el('lon')?.value) || 79.4192), month);
-    poaList = syn.poa;
-  }
-
-  // Profile weights
-  const profileWeights = {
-    residential: [0.02, 0.02, 0.02, 0.02, 0.025, 0.035, 0.055, 0.07, 0.065, 0.045, 0.035, 0.03, 0.035, 0.03, 0.03, 0.035, 0.045, 0.065, 0.085, 0.09, 0.08, 0.06, 0.04, 0.025],
-    commercial:  [0.015, 0.015, 0.015, 0.015, 0.015, 0.02, 0.035, 0.06, 0.085, 0.095, 0.095, 0.09, 0.085, 0.085, 0.085, 0.08, 0.065, 0.045, 0.025, 0.015, 0.015, 0.015, 0.015, 0.015],
-    ev_smart:    [0.08, 0.08, 0.07, 0.06, 0.03, 0.03, 0.04, 0.05, 0.04, 0.03, 0.03, 0.025, 0.025, 0.025, 0.025, 0.03, 0.04, 0.055, 0.07, 0.075, 0.06, 0.04, 0.05, 0.08],
-    industrial:  Array(24).fill(1 / 24)
-  };
-  const weights = profileWeights[sysConfig.loadProfile] || profileWeights.residential;
-
-  const bifacialGain = sysConfig.panelTech === 'bifacial' ? 0.12 : 0.0;
+  const inverterKw = Math.max(1.0, +(kwp / 1.18).toFixed(2));
+  const isBifacial = sysConfig.panelTech === 'bifacial';
+  const bifacialGain = isBifacial ? 0.12 : 0.0;
   const derate = (1.0 - sysConfig.systemLoss / 100.0) * (1.0 + bifacialGain);
 
-  const usableBatt = sysConfig.batteryEnabled ? sysConfig.batteryKwh * sysConfig.batteryDod : 0;
+  const battEnabled = sysConfig.batteryKwh > 0;
+  const battDod = 0.90;
+  const battEff = 0.94;
+  const rtEff = Math.sqrt(battEff);
+  const usableBatt = battEnabled ? sysConfig.batteryKwh * battDod : 0;
   let storedBatt = usableBatt * 0.40;
-  const rtEff = Math.sqrt(sysConfig.batteryEff);
 
-  const times = [];
+  const resWeights = [0.02, 0.02, 0.02, 0.02, 0.025, 0.035, 0.055, 0.07, 0.065, 0.045, 0.035, 0.03, 0.035, 0.03, 0.03, 0.035, 0.045, 0.065, 0.085, 0.09, 0.08, 0.06, 0.04, 0.025];
+  const wSum = resWeights.reduce((a, b) => a + b, 0) || 1;
+  const weights = resWeights.map(w => w / wSum);
+
   const solarKw = [], loadKw = [], directKw = [], battChgKw = [], battDisKw = [], gridExportKw = [], gridImportKw = [], battSoc = [];
-
   let totSolar = 0, totLoad = 0, totDirect = 0, totChg = 0, totDis = 0, totExp = 0, totImp = 0;
 
   for (let h = 0; h < 24; h++) {
-    const fmt = h === 0 ? '12 AM' : h < 12 ? `${h} AM` : h === 12 ? '12 PM' : `${h - 12} PM`;
-    times.push(fmt);
-
-    let tf = 1.0;
-    if (sysConfig.trackingMode === 'single_axis') {
-      tf = (h >= 7 && h <= 10) || (h >= 14 && h <= 17) ? 1.22 : (h > 10 && h < 14 ? 1.08 : 1.0);
-    } else if (sysConfig.trackingMode === 'dual_axis') {
-      tf = (h >= 6 && h <= 10) || (h >= 14 && h <= 18) ? 1.32 : (h > 10 && h < 14 ? 1.15 : 1.0);
-    }
-
-    const poa = poaList[h] || 0;
-    const sKw = Math.max(0, Math.min(sysConfig.inverterKw, +(kwp * (poa / 1000.0) * derate * tf).toFixed(3)));
+    const poa = Number(poaList[h] || 0);
+    const sKw = +Math.max(0, Math.min(inverterKw, kwp * (poa / 1000.0) * derate)).toFixed(3);
     const lKw = +(sysConfig.dailyLoadKwh * weights[h]).toFixed(3);
 
     let dKw = 0, cKw = 0, disKw = 0, expKw = 0, impKw = 0;
-
     if (sKw >= lKw) {
       dKw = lKw;
       const surplus = sKw - lKw;
-      if (sysConfig.batteryEnabled && usableBatt > 0) {
+      if (battEnabled && usableBatt > 0) {
         const room = (usableBatt - storedBatt) / rtEff;
         cKw = Math.max(0, Math.min(surplus, 3.0, room));
         storedBatt += cKw * rtEff;
@@ -1446,7 +1683,7 @@ function runUsageSimulation() {
     } else {
       dKw = sKw;
       const deficit = lKw - sKw;
-      if (sysConfig.batteryEnabled && usableBatt > 0 && storedBatt > 0.05) {
+      if (battEnabled && usableBatt > 0 && storedBatt > 0.01) {
         const give = storedBatt * rtEff;
         disKw = Math.max(0, Math.min(deficit, 3.0, give));
         storedBatt -= disKw / rtEff;
@@ -1455,9 +1692,8 @@ function runUsageSimulation() {
         impKw = deficit;
       }
     }
-
     storedBatt = Math.max(0, Math.min(usableBatt, storedBatt));
-    const soc = sysConfig.batteryEnabled && sysConfig.batteryKwh > 0 ? Math.round((storedBatt / sysConfig.batteryKwh) * 100) : 0;
+    const soc = battEnabled && sysConfig.batteryKwh > 0 ? Math.round((storedBatt / sysConfig.batteryKwh) * 100) : 0;
 
     solarKw.push(+sKw.toFixed(2));
     loadKw.push(+lKw.toFixed(2));
@@ -1471,607 +1707,297 @@ function runUsageSimulation() {
     totSolar += sKw; totLoad += lKw; totDirect += dKw; totChg += cKw; totDis += disKw; totExp += expKw; totImp += impKw;
   }
 
+  const meta = CURRENCY_META[sysConfig.currency] || CURRENCY_META.INR;
+  const exportTariff = +(sysConfig.importTariff * meta.exportRatio).toFixed(2);
+  const netCapex = Math.max(100, sysConfig.systemCost);
+  const dailyCostNoSolar = totLoad * sysConfig.importTariff;
+  const dailyCostWithSolar = (totImp * sysConfig.importTariff) - (totExp * exportTariff);
+  const dailySaving = Math.max(0, dailyCostNoSolar - dailyCostWithSolar);
+  const monthlySaving = Math.round(dailySaving * 30.4);
+  const annualSaving = Math.round(dailySaving * 365);
+  const paybackYears = annualSaving > 0 ? +(netCapex / annualSaving).toFixed(1) : 99;
+  const roiPct = netCapex > 0 ? +((annualSaving / netCapex) * 100).toFixed(1) : 0;
+
+  let lifetimeKwh = 0;
+  for (let y = 1; y <= 25; y++) lifetimeKwh += totSolar * 365 * Math.pow(1 - 0.005, y - 1);
+  const battRep = battEnabled ? sysConfig.batteryKwh * meta.battPerKwh * 0.70 : 0;
+  const totalLifetimeCost = netCapex + (netCapex * 0.015 * 25) + battRep;
+  const lcoe = lifetimeKwh > 0 ? +(totalLifetimeCost / lifetimeKwh).toFixed(2) : 0;
+
   const selfConsumed = totDirect + totDis;
-  const selfSuffPct = Math.min(100, Math.max(0, Math.round((selfConsumed / totLoad) * 100)));
+  const selfSuffPct = Math.min(100, Math.max(0, Math.round((selfConsumed / (totLoad || 1)) * 100)));
   const selfConsPct = totSolar > 0 ? Math.min(100, Math.max(0, Math.round((selfConsumed / totSolar) * 100))) : 0;
 
-  sysConfig.lastSimResult = {
+  return {
     times, poaList, solarKw, loadKw, directKw, battChgKw, battDisKw, gridExportKw, gridImportKw, battSoc,
+    kwp: +kwp.toFixed(2),
+    inverterKw: +inverterKw.toFixed(1),
     totSolar: +totSolar.toFixed(2),
     totLoad: +totLoad.toFixed(2),
-    totDirect: +totDirect.toFixed(2),
-    selfConsumed: +selfConsumed.toFixed(2),
     totExp: +totExp.toFixed(2),
     totImp: +totImp.toFixed(2),
-    selfSuffPct, selfConsPct
+    selfSuffPct, selfConsPct,
+    monthlySaving, annualSaving, paybackYears, roiPct, lcoe,
+    areaM2: +(sysConfig.panelCount * 2.1 * 1.15).toFixed(1),
+    weightKg: Math.round(sysConfig.panelCount * 23.5 + 40),
   };
-
-  // Update KPI Cards
-  if (el('kpi-self-suff'))   el('kpi-self-suff').textContent   = selfSuffPct + '%';
-  if (el('kpi-self-cons'))   el('kpi-self-cons').textContent   = selfConsPct + '%';
-  if (el('kpi-grid-export')) el('kpi-grid-export').textContent = totExp.toFixed(1) + ' kWh';
-  if (el('kpi-grid-import')) el('kpi-grid-import').textContent = totImp.toFixed(1) + ' kWh';
-
-  renderUsageChart(times, solarKw, loadKw, directKw, battChgKw, battDisKw, gridExportKw, gridImportKw, battSoc);
-  updatePowerFlowHubHour(sysConfig.currentHour);
-  recalculateEconomics();
 }
 
-/* ── Power Flow Hub Hour Update ──────────────────────────── */
-function updatePowerFlowHubHour(h) {
-  const res = sysConfig.lastSimResult;
-  if (!res) return;
+function renderSimulationUI(sim, poaSunHours) {
+  const meta = CURRENCY_META[sysConfig.currency] || CURRENCY_META.INR;
+  const sym = meta.sym;
 
-  const hrIdx = Math.max(0, Math.min(23, h));
-  const timeLbl = res.times[hrIdx];
-  const sKw = res.solarKw[hrIdx];
-  const lKw = res.loadKw[hrIdx];
-  const cKw = res.battChgKw[hrIdx];
-  const disKw = res.battDisKw[hrIdx];
-  const expKw = res.gridExportKw[hrIdx];
-  const impKw = res.gridImportKw[hrIdx];
-  const soc = res.battSoc[hrIdx];
-  const poa = res.poaList[hrIdx] || 0;
-
-  if (el('sim-hour-badge')) el('sim-hour-badge').textContent = timeLbl;
-  if (el('scrubber-time-display')) el('scrubber-time-display').textContent = timeLbl;
-
-  // Update Node Values
-  if (el('flow-val-solar')) el('flow-val-solar').textContent = sKw.toFixed(1) + ' kW';
-  if (el('flow-val-poa'))   el('flow-val-poa').textContent   = Math.round(poa) + ' W/m²';
-  if (el('flow-val-load'))  el('flow-val-load').textContent  = lKw.toFixed(1) + ' kW';
-
-  // Battery node
-  const bVal = el('flow-val-batt');
-  const bSoc = el('flow-val-soc');
-  if (bVal) {
-    if (!sysConfig.batteryEnabled) {
-      bVal.textContent = 'OFF';
-      bVal.style.color = '#64748B';
-    } else if (cKw > 0) {
-      bVal.textContent = `+${cKw.toFixed(1)} kW`;
-      bVal.style.color = '#818CF8';
-    } else if (disKw > 0) {
-      bVal.textContent = `-${disKw.toFixed(1)} kW`;
-      bVal.style.color = '#F59E0B';
-    } else {
-      bVal.textContent = 'Standby';
-      bVal.style.color = '#94A3B8';
-    }
+  if (el('val-panel-count')) el('val-panel-count').textContent = `${sysConfig.panelCount} Panels`;
+  if (el('lbl-panel-spec')) {
+    const techTxt = sysConfig.panelWatt >= 550 ? 'BIFACIAL' : (sysConfig.panelWatt >= 450 ? 'N-TYPE' : 'MONO-PERC');
+    el('lbl-panel-spec').textContent = `SOLAR PANELS (${sysConfig.panelWatt}W ${techTxt})`;
   }
-  if (bSoc) bSoc.textContent = soc + '%';
+  if (el('val-daily-load')) el('val-daily-load').textContent = `${sysConfig.dailyLoadKwh.toFixed(1)} kWh / Day`;
 
-  // Grid node
-  const gVal = el('flow-val-grid');
-  const gLbl = el('flow-lbl-grid');
-  if (gVal) {
-    if (expKw > 0) {
-      gVal.textContent = `+${expKw.toFixed(1)} kW`;
-      gVal.style.color = '#10B981';
-      if (gLbl) gLbl.textContent = 'Net Exporting';
-    } else if (impKw > 0) {
-      gVal.textContent = `-${impKw.toFixed(1)} kW`;
-      gVal.style.color = '#38BDF8';
-      if (gLbl) gLbl.textContent = 'Importing from Grid';
-    } else {
-      gVal.textContent = '0.0 kW';
-      gVal.style.color = '#94A3B8';
-      if (gLbl) gLbl.textContent = 'Self-Balanced';
-    }
+  if (el('spec-total-kwp'))   el('spec-total-kwp').textContent   = `${sim.kwp.toFixed(1)} kWp`;
+  if (el('spec-daily-kwh'))   el('spec-daily-kwh').textContent   = `${sim.totSolar.toFixed(1)} kWh`;
+  if (el('spec-monthly-kwh')) el('spec-monthly-kwh').textContent = `${Math.round(sim.totSolar * 30.4)} kWh`;
+
+  const areaFt2 = Math.round(sim.areaM2 * 10.764);
+  if (el('spec-roof-area')) {
+    el('spec-roof-area').textContent = `${sim.areaM2} m²`;
+    el('spec-roof-area').title = `${sim.areaM2} m² (${areaFt2} sq ft)`;
+  }
+  if (el('spec-array-weight')) el('spec-array-weight').textContent = `${sim.weightKg} kg`;
+  if (el('spec-inverter-kw'))  el('spec-inverter-kw').textContent  = `${sim.inverterKw} kW`;
+  if (el('spec-sun-hrs'))      el('spec-sun-hrs').textContent      = `${poaSunHours.toFixed(2)} h/d`;
+
+  const netEffPct = Math.round((100 - sysConfig.systemLoss) * (sysConfig.panelTech === 'bifacial' ? 1.12 : 1.0));
+  if (el('spec-formula-note')) {
+    const bifNote = sysConfig.panelTech === 'bifacial' ? ' (incl. +12% bifacial gain)' : ` (${sysConfig.systemLoss}% BOS losses)`;
+    el('spec-formula-note').innerHTML =
+      `<strong style="color:#F8FAFC">Real-World Formula:</strong> ${sim.kwp.toFixed(1)} kWp × ${poaSunHours.toFixed(2)} kWh/m² AI Tilted POA × ${netEffPct}% Net Efficiency${bifNote} ≈ <span style="color:#38BDF8;font-weight:700">${sim.totSolar.toFixed(1)} kWh/day</span> (clipped at ${sim.inverterKw} kW AC inverter).`;
   }
 
-  // Update Circuit SVG lines animations
-  const lineSolar = el('line-solar-hub');
-  const lineBatt  = el('line-batt-hub');
-  const lineGrid  = el('line-grid-hub');
-  const lineLoad  = el('line-hub-load');
+  // Coverage & Grid Balance
+  const netBalance = +(sim.totSolar - sim.totLoad).toFixed(1);
+  if (el('lbl-solar-cov')) el('lbl-solar-cov').textContent = sysConfig.batteryKwh > 0 ? 'SOLAR + BATTERY' : 'DAYTIME SELF-USE';
+  if (el('kpi-solar-cov')) el('kpi-solar-cov').textContent = `${sim.selfSuffPct}%`;
+  if (el('kpi-net-export')) {
+    el('kpi-net-export').textContent = `${netBalance >= 0 ? '+' : ''}${netBalance} kWh`;
+    el('kpi-net-export').style.color = netBalance >= 0 ? '#38BDF8' : '#F59E0B';
+  }
+  if (el('kpi-monthly-savings')) el('kpi-monthly-savings').textContent = `${sym}${sim.monthlySaving.toLocaleString()}`;
+  if (el('kpi-self-cons-pct'))   el('kpi-self-cons-pct').textContent   = `${sim.selfConsPct}%`;
+  if (el('kpi-payback'))         el('kpi-payback').textContent         = sim.paybackYears >= 99 ? 'N/A' : `${sim.paybackYears} yrs`;
+  if (el('kpi-lcoe'))            el('kpi-lcoe').textContent            = `${sym}${sim.lcoe.toFixed(2)}/kWh`;
+  if (el('kpi-annual-roi'))      el('kpi-annual-roi').textContent      = `${sim.roiPct}%/yr`;
 
-  if (lineSolar) lineSolar.style.opacity = sKw > 0.05 ? '1' : '0.15';
-  if (lineLoad)  lineLoad.style.opacity  = lKw > 0.05 ? '1' : '0.15';
+  const co2Tons = +(sim.totSolar * 365 * 0.82 / 1000).toFixed(1);
+  if (el('ams-yield-val')) el('ams-yield-val').textContent = `${poaSunHours.toFixed(1)} kWh/m²`;
+  if (el('ams-co2-val'))   el('ams-co2-val').textContent   = `${co2Tons} tons`;
 
-  if (lineBatt) {
-    if (cKw > 0.05) {
-      lineBatt.style.opacity = '1';
-      lineBatt.setAttribute('class', 'flow-line flow-violet flow-line-active');
-    } else if (disKw > 0.05) {
-      lineBatt.style.opacity = '1';
-      lineBatt.setAttribute('class', 'flow-line flow-gold flow-line-active');
-    } else {
-      lineBatt.style.opacity = '0.15';
-    }
+  const summaryBox = el('savings-summary-box');
+  if (summaryBox) {
+    summaryBox.style.background = 'rgba(16,185,129,0.08)';
+    summaryBox.style.borderLeftColor = '#10B981';
+    const grossPct = sim.totLoad > 0 ? Math.round((sim.totSolar / sim.totLoad) * 100) : 0;
+    const covExplain = sysConfig.batteryKwh > 0
+      ? `With <strong>${sysConfig.batteryKwh} kWh</strong> battery storage, solar+battery covers <strong>${sim.selfSuffPct}%</strong> of your 24h <strong>${sim.totLoad.toFixed(1)} kWh/day</strong> demand`
+      : `Solar generates <strong>${grossPct}%</strong> of daily demand, directly powering <strong>${sim.selfSuffPct}%</strong> during daytime hours (add a battery to cover evening loads)`;
+    const gridText = netBalance >= 0
+      ? `Net surplus <strong>+${netBalance} kWh/day</strong> (${sim.totExp.toFixed(1)} kWh exported via Net Metering)`
+      : `Remaining <strong>${sim.totImp.toFixed(1)} kWh/day</strong> drawn from the grid`;
+    summaryBox.innerHTML =
+      `Your <strong>${sim.kwp.toFixed(1)} kWp</strong> array produces <strong>${sim.totSolar.toFixed(1)} kWh/day</strong>. ${covExplain}. ${gridText}, saving ~<strong style="color:#FDE047">${sym}${sim.monthlySaving.toLocaleString()}/month</strong> (payback ~<strong>${sim.paybackYears} yrs</strong>) and avoiding <strong>~${co2Tons} tons of CO₂/year</strong>.`;
   }
 
-  if (lineGrid) {
-    if (expKw > 0.05) {
-      lineGrid.style.opacity = '1';
-      lineGrid.setAttribute('class', 'flow-line flow-green flow-line-active');
-    } else if (impKw > 0.05) {
-      lineGrid.style.opacity = '1';
-      lineGrid.setAttribute('class', 'flow-line flow-cyan flow-line-active');
-    } else {
-      lineGrid.style.opacity = '0.15';
-    }
-  }
-
-  // Live status ticker
-  let desc = `Hour ${timeLbl} — `;
-  if (sKw > 0) {
-    desc += `Solar generating <strong>${sKw.toFixed(1)} kW</strong>: `;
-    const parts = [];
-    if (lKw > 0) parts.push(`<strong>${Math.min(sKw, lKw).toFixed(1)} kW</strong> directly powers household appliances`);
-    if (cKw > 0) parts.push(`<strong>${cKw.toFixed(1)} kW</strong> charges battery storage (${soc}% SoC)`);
-    if (expKw > 0) parts.push(`<strong>${expKw.toFixed(1)} kW</strong> exported to utility grid via Net Metering`);
-    desc += parts.join(', ') + '.';
-  } else {
-    desc += `Night/Cloudy (0 kW solar): `;
-    if (disKw > 0) desc += `<strong>${disKw.toFixed(1)} kW</strong> supplied cleanly by battery ESS (${soc}% SoC). `;
-    if (impKw > 0) desc += `<strong>${impKw.toFixed(1)} kW</strong> purchased from utility grid to satisfy load deficit.`;
-  }
-  if (el('sim-status-ticker')) el('sim-status-ticker').innerHTML = desc;
+  sysConfig.lastSimResult = sim;
+  renderSimpleUsageChart(sim.times, sim.solarKw, sim.loadKw, sim.battSoc, sysConfig.batteryKwh > 0);
 }
 
-/* ── Usage Chart.js ──────────────────────────────────────── */
-function renderUsageChart(labels, solarKw, loadKw, directKw, battChgKw, battDisKw, gridExportKw, gridImportKw, battSoc) {
-  const ctx = el('usage-balance-chart');
-  if (!ctx) return;
-  if (usageChart) { usageChart.destroy(); usageChart = null; }
-
-  usageChart = new Chart(ctx.getContext('2d'), {
-    type: 'line',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: 'Solar PV (kW)',
-          data: solarKw,
-          borderColor: '#F59E0B',
-          backgroundColor: 'rgba(245,158,11,0.18)',
-          borderWidth: 2.5,
-          tension: 0.35,
-          fill: true,
-          yAxisID: 'y'
-        },
-        {
-          label: 'Home Load (kW)',
-          data: loadKw,
-          borderColor: '#F43F5E',
-          backgroundColor: 'transparent',
-          borderWidth: 2,
-          borderDash: [4, 4],
-          tension: 0.35,
-          yAxisID: 'y'
-        },
-        {
-          label: 'Grid Export (kW)',
-          data: gridExportKw,
-          borderColor: '#10B981',
-          backgroundColor: 'transparent',
-          borderWidth: 1.8,
-          tension: 0.35,
-          yAxisID: 'y'
-        },
-        {
-          label: 'Grid Import (kW)',
-          data: gridImportKw,
-          borderColor: '#38BDF8',
-          backgroundColor: 'transparent',
-          borderWidth: 1.8,
-          borderDash: [2, 3],
-          tension: 0.35,
-          yAxisID: 'y'
-        },
-        {
-          label: 'Battery SoC (%)',
-          data: battSoc,
-          borderColor: '#818CF8',
-          backgroundColor: 'transparent',
-          borderWidth: 2,
-          pointRadius: 2,
-          tension: 0.35,
-          yAxisID: 'y1'
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: {
-          display: true,
-          labels: {
-            color: '#94A3B8',
-            font: { family: 'Space Mono', size: 10 },
-            usePointStyle: true,
-            boxWidth: 16
-          }
-        },
-        tooltip: {
-          backgroundColor: '#0C1322',
-          borderColor: 'rgba(255,255,255,0.15)',
-          borderWidth: 1,
-          titleFont: { family: 'Space Mono', size: 11 },
-          bodyFont: { family: 'Space Mono', size: 10 }
-        }
-      },
-      scales: {
-        x: {
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, autoSkip: true, maxTicksLimit: 8 },
-          grid:  { color: 'rgba(255,255,255,0.04)' }
-        },
-        y: {
-          beginAtZero: true,
-          title: { display: true, text: 'Power (kW)', color: '#94A3B8', font: { family: 'Space Mono', size: 9 } },
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 } },
-          grid:  { color: 'rgba(255,255,255,0.05)' }
-        },
-        y1: {
-          beginAtZero: true,
-          max: 100,
-          position: 'right',
-          title: { display: true, text: 'Battery SoC %', color: '#818CF8', font: { family: 'Space Mono', size: 9 } },
-          ticks: { color: '#818CF8', font: { family: 'Space Mono', size: 9 } },
-          grid:  { drawOnChartArea: false }
-        }
-      }
-    }
-  });
+function initDefaultUsageChart() {
+  const labels = ['12 AM','2 AM','4 AM','6 AM','8 AM','10 AM','12 PM','2 PM','4 PM','6 PM','8 PM','10 PM'];
+  renderSimpleUsageChart(labels, [], [], [], false);
 }
 
-/* ═════════════════════════════════════════════════════════════════
-   FINANCIAL & ROI ANALYTICS ENGINE
-   ═════════════════════════════════════════════════════════════════ */
-
-function setCurrency(curr) {
-  sysConfig.currency = curr;
-  document.querySelectorAll('#curr-inr, #curr-usd, #curr-eur, #curr-gbp').forEach(b => b.classList.remove('active'));
-  const btn = el(`curr-${curr.toLowerCase()}`);
-  if (btn) btn.classList.add('active');
-
-  // Adjust default numbers when switching currency if unmodified
-  const sym = CURRENCY_SYMBOLS[curr] || '$';
-  if (curr === 'USD') {
-    sysConfig.importTariff = 0.18; sysConfig.exportTariff = 0.10;
-    sysConfig.systemCost = 6500; sysConfig.subsidy = 1950;
-  } else if (curr === 'EUR') {
-    sysConfig.importTariff = 0.28; sysConfig.exportTariff = 0.12;
-    sysConfig.systemCost = 5800; sysConfig.subsidy = 1500;
-  } else if (curr === 'GBP') {
-    sysConfig.importTariff = 0.26; sysConfig.exportTariff = 0.11;
-    sysConfig.systemCost = 5200; sysConfig.subsidy = 1200;
-  } else {
-    sysConfig.importTariff = 8.0; sysConfig.exportTariff = 4.5;
-    sysConfig.systemCost = 260000; sysConfig.subsidy = 50000;
-  }
-
-  if (el('cfg_import_tariff')) el('cfg_import_tariff').value = sysConfig.importTariff;
-  if (el('cfg_export_tariff')) el('cfg_export_tariff').value = sysConfig.exportTariff;
-  if (el('cfg_system_cost'))   el('cfg_system_cost').value   = sysConfig.systemCost;
-  if (el('cfg_subsidy'))       el('cfg_subsidy').value       = sysConfig.subsidy;
-
-  recalculateEconomics();
-}
-
-function recalculateEconomics() {
-  sysConfig.importTariff = parseFloat(el('cfg_import_tariff')?.value) || 8.0;
-  sysConfig.exportTariff = parseFloat(el('cfg_export_tariff')?.value) || 4.5;
-  sysConfig.systemCost   = parseFloat(el('cfg_system_cost')?.value)   || 260000;
-  sysConfig.subsidy      = parseFloat(el('cfg_subsidy')?.value)       || 50000;
-
-  const res = sysConfig.lastSimResult;
-  if (!res) return;
-
-  const sym = CURRENCY_SYMBOLS[sysConfig.currency] || '₹';
-  const netCapex = Math.max(100, sysConfig.systemCost - sysConfig.subsidy);
-
-  const dailyCostNoSolar = res.totLoad * sysConfig.importTariff;
-  const dailyCostWithSolar = (res.totImp * sysConfig.importTariff) - (res.totExp * sysConfig.exportTariff);
-  const dailySaving = Math.max(0, dailyCostNoSolar - dailyCostWithSolar);
-  const annualSaving = Math.round(dailySaving * 365);
-
-  const paybackYears = annualSaving > 0 ? +(netCapex / annualSaving).toFixed(1) : 99;
-  const roiPct = Math.round((annualSaving / netCapex) * 100);
-
-  // Update Financial Cards
-  if (el('roi-annual-saving')) el('roi-annual-saving').textContent = `${sym}${annualSaving.toLocaleString()}`;
-  if (el('roi-payback-years')) el('roi-payback-years').textContent = `${paybackYears} Years`;
-  if (el('roi-pct-val'))       el('roi-pct-val').textContent       = `${roiPct * 4}%`;
-
-  // Payback bar
-  const pbProgress = Math.min(100, Math.max(0, (paybackYears / 25) * 100));
-  if (el('pb-fill-bar')) el('pb-fill-bar').style.width = pbProgress + '%';
-  if (el('pb-timeline-txt')) el('pb-timeline-txt').textContent = `Payback at Year ${paybackYears}`;
-
-  // 25-Year Cumulative Cash Flow Series
-  const cashflowLabels = ['Yr 0'];
-  const cashflowData   = [-Math.round(netCapex)];
-  let cum = -netCapex;
-  const battRep = sysConfig.batteryEnabled ? sysConfig.batteryKwh * (sysConfig.currency === 'INR' ? 14000 : 180) : 0;
-
-  for (let y = 1; y <= 25; y++) {
-    cashflowLabels.push(`Yr ${y}`);
-    const deg = Math.pow(1 - 0.005, y - 1);
-    const esc = Math.pow(1 + 0.025, y - 1);
-    let ySave = annualSaving * deg * esc;
-    if (y === 12 && sysConfig.batteryEnabled) ySave -= battRep * 0.7;
-    cum += ySave;
-    cashflowData.push(Math.round(cum));
-  }
-
-  // LCOE Calculation
-  let lifetimeKwh = 0;
-  for (let y = 1; y <= 25; y++) {
-    lifetimeKwh += res.totSolar * 365 * Math.pow(1 - 0.005, y - 1);
-  }
-  const totalLifetimeCost = netCapex + (netCapex * 0.015 * 25) + (battRep * 0.7);
-  const lcoe = lifetimeKwh > 0 ? (totalLifetimeCost / lifetimeKwh).toFixed(2) : 0;
-
-  if (el('roi-lcoe-val')) el('roi-lcoe-val').textContent = `${sym}${lcoe} / kWh`;
-  if (el('roi-grid-comp')) el('roi-grid-comp').textContent = `${sym}${sysConfig.importTariff.toFixed(2)}/kWh`;
-
-  // ESG Stats
-  const annualSolarKwh = res.totSolar * 365;
-  const co2TonsYear = ((annualSolarKwh * 0.82) / 1000).toFixed(1);
-  const co2Tons25 = (co2TonsYear * 25).toFixed(0);
-  const trees = Math.round((annualSolarKwh * 0.82) / 21.77);
-  const carKm = Math.round(annualSolarKwh * 0.82 * 5.2);
-
-  if (el('esg-co2-val'))    el('esg-co2-val').innerHTML = `${co2TonsYear} Tons / Year<br/><span style="font-size:0.75rem;color:#94A3B8">(${co2Tons25} Tons over 25-yr lifespan)</span>`;
-  if (el('esg-trees-val'))  el('esg-trees-val').textContent = `${trees.toLocaleString()} Mature Trees`;
-  if (el('esg-miles-val'))  el('esg-miles-val').textContent = `${carKm.toLocaleString()} km / Year`;
-  if (el('esg-energy-val')) el('esg-energy-val').textContent = `${Math.round(lifetimeKwh).toLocaleString()} kWh`;
-
-  renderCashflowChart(cashflowLabels, cashflowData);
-  updateReportSheet();
-}
-
-function renderCashflowChart(labels, data) {
-  const ctx = el('roi-cashflow-chart');
-  if (!ctx) return;
-  if (roiChart) { roiChart.destroy(); roiChart = null; }
-
-  const sym = CURRENCY_SYMBOLS[sysConfig.currency] || '₹';
-
-  roiChart = new Chart(ctx.getContext('2d'), {
-    type: 'line',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: `Cumulative Cash Flow (${sym})`,
-          data,
-          borderColor: '#10B981',
-          backgroundColor: 'rgba(16, 185, 129, 0.12)',
-          borderWidth: 2.5,
-          tension: 0.35,
-          fill: true,
-          pointBackgroundColor: c => c.parsed.y >= 0 ? '#10B981' : '#EF4444',
-          pointRadius: 3
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: {
-          display: true,
-          labels: { color: '#94A3B8', font: { family: 'Space Mono', size: 10 } }
-        },
-        tooltip: {
-          backgroundColor: '#0C1322',
-          borderColor: 'rgba(255,255,255,0.15)',
-          borderWidth: 1,
-          titleFont: { family: 'Space Mono', size: 11 },
-          bodyFont: { family: 'Space Mono', size: 10 },
-          callbacks: {
-            label: c => ` Net Cash Flow: ${sym}${c.parsed.y.toLocaleString()}`
-          }
-        }
-      },
-      scales: {
-        x: {
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, autoSkip: true, maxTicksLimit: 8 },
-          grid:  { color: 'rgba(255,255,255,0.04)' }
-        },
-        y: {
-          ticks: {
-            color: '#64748B',
-            font: { family: 'Space Mono', size: 9 },
-            callback: v => `${sym}${v.toLocaleString()}`
-          },
-          grid: { color: 'rgba(255,255,255,0.05)' }
-        }
-      }
-    }
-  });
-}
-
-/* ═════════════════════════════════════════════════════════════════
-   ENGINEERING REPORT SHEET POPULATION
-   ═════════════════════════════════════════════════════════════════ */
-
-function updateReportSheet() {
-  const kwp = ((sysConfig.panelCount * sysConfig.panelWatt) / 1000.0).toFixed(2);
-  const sym = CURRENCY_SYMBOLS[sysConfig.currency] || '₹';
-  const res = sysConfig.lastSimResult;
-
-  const cityName = el('lb-city')?.textContent?.replace(' ✦ Est.', '') || 'Tirupati, IN';
-  const lat = parseFloat(el('lat')?.value) || 13.6288;
-  const lon = parseFloat(el('lon')?.value) || 79.4192;
-
-  if (el('rep-loc-name')) el('rep-loc-name').textContent = `${cityName} (${lat.toFixed(2)}°N, ${lon.toFixed(2)}°E)`;
-  if (el('rep-date-str')) el('rep-date-str').textContent = new Date().toISOString().slice(0, 10);
-
-  if (el('rep-spec-dc')) el('rep-spec-dc').textContent = `${kwp} kWp`;
-  if (el('rep-spec-tech')) el('rep-spec-tech').textContent = `${sysConfig.panelTech.toUpperCase()} (${(sysConfig.panelEff * 100).toFixed(1)}% Eff)`;
-  if (el('rep-spec-modules')) el('rep-spec-modules').textContent = `${sysConfig.panelCount} Modules × ${sysConfig.panelWatt}W`;
-  if (el('rep-spec-angles')) el('rep-spec-angles').textContent = `${sysConfig.tilt}° Tilt · ${sysConfig.azimuth}° Azimuth`;
-  if (el('rep-spec-track')) el('rep-spec-track').textContent = sysConfig.trackingMode === 'fixed' ? 'Fixed Tilt Rack' : (sysConfig.trackingMode === 'single_axis' ? 'Single-Axis Horizontal Tracker' : 'Dual-Axis Tracker');
-
-  const areaM2 = (sysConfig.panelCount * 2.1 * 1.15).toFixed(1);
+function renderStaticSpecsOnly() {
+  const kwp = +((sysConfig.panelCount * sysConfig.panelWatt) / 1000.0).toFixed(2);
+  const inverterKw = Math.max(1.0, +(kwp / 1.18).toFixed(1));
+  const areaM2 = +(sysConfig.panelCount * 2.1 * 1.15).toFixed(1);
   const areaFt2 = Math.round(areaM2 * 10.764);
   const weightKg = Math.round(sysConfig.panelCount * 23.5 + 40);
-  if (el('rep-spec-space')) el('rep-spec-space').textContent = `${areaM2} m² (${areaFt2} ft²) · ${weightKg} kg`;
 
-  if (el('rep-spec-inv')) el('rep-spec-inv').textContent = `${sysConfig.inverterKw} kW AC (DC/AC: ${(kwp / sysConfig.inverterKw).toFixed(2)})`;
-  if (el('rep-spec-batt')) el('rep-spec-batt').textContent = sysConfig.batteryEnabled ? `${sysConfig.batteryKwh} kWh ${sysConfig.batteryChem.toUpperCase()} (${(sysConfig.batteryDod*100).toFixed(0)}% DoD)` : 'None (Grid-Tied Only)';
-
-  if (res) {
-    if (el('rep-yield-daily')) el('rep-yield-daily').textContent = `${res.totSolar} kWh / Day`;
-    const ann = Math.round(res.totSolar * 365);
-    if (el('rep-yield-annual')) el('rep-yield-annual').textContent = `${ann.toLocaleString()} kWh / Year`;
-    if (el('rep-yield-suff')) el('rep-yield-suff').textContent = `${res.selfSuffPct}%`;
-    if (el('rep-yield-cons')) el('rep-yield-cons').textContent = `${res.selfConsPct}%`;
-    if (el('rep-yield-export')) el('rep-yield-export').textContent = `${res.totExp} kWh / Day`;
-
-    const net = Math.max(100, sysConfig.systemCost - sysConfig.subsidy);
-    if (el('rep-fin-capex')) el('rep-fin-capex').textContent = `${sym}${sysConfig.systemCost.toLocaleString()}`;
-    if (el('rep-fin-sub'))   el('rep-fin-sub').textContent   = `${sym}${sysConfig.subsidy.toLocaleString()}`;
-    if (el('rep-fin-net'))   el('rep-fin-net').textContent   = `${sym}${net.toLocaleString()}`;
-
-    const dailyCostNoSolar = res.totLoad * sysConfig.importTariff;
-    const dailyCostWithSolar = (res.totImp * sysConfig.importTariff) - (res.totExp * sysConfig.exportTariff);
-    const annualSaving = Math.round(Math.max(0, dailyCostNoSolar - dailyCostWithSolar) * 365);
-    const pb = annualSaving > 0 ? +(net / annualSaving).toFixed(1) : 99;
-
-    if (el('rep-fin-save')) el('rep-fin-save').textContent = `${sym}${annualSaving.toLocaleString()} / Year`;
-    if (el('rep-fin-pb'))   el('rep-fin-pb').textContent   = `${pb} Years`;
-
-    let lifetimeKwh = 0;
-    for (let y = 1; y <= 25; y++) lifetimeKwh += res.totSolar * 365 * Math.pow(1 - 0.005, y - 1);
-    const battRep = sysConfig.batteryEnabled ? sysConfig.batteryKwh * (sysConfig.currency === 'INR' ? 14000 : 180) : 0;
-    const totalLifetimeCost = net + (net * 0.015 * 25) + (battRep * 0.7);
-    const lcoe = lifetimeKwh > 0 ? (totalLifetimeCost / lifetimeKwh).toFixed(2) : 0;
-    if (el('rep-fin-lcoe')) el('rep-fin-lcoe').textContent = `${sym}${lcoe} / kWh`;
+  if (el('val-panel-count')) el('val-panel-count').textContent = `${sysConfig.panelCount} Panels`;
+  if (el('lbl-panel-spec')) {
+    const techTxt = sysConfig.panelWatt >= 550 ? 'BIFACIAL' : (sysConfig.panelWatt >= 450 ? 'N-TYPE' : 'MONO-PERC');
+    el('lbl-panel-spec').textContent = `SOLAR PANELS (${sysConfig.panelWatt}W ${techTxt})`;
   }
-}
-
-/* ── Simple Setup & Usage Engine for Step 4 & 5 ── */
-function onSimplePanelCountChange(val) {
-  const count = parseInt(val, 10);
-  sysConfig.panelCount = count;
-  if (el('val-panel-count')) el('val-panel-count').textContent = count + ' Panels';
-
-  const kwp = (count * 400) / 1000.0;
-  if (el('spec-total-kwp')) el('spec-total-kwp').textContent = kwp.toFixed(1) + ' kWp';
-
-  const dailyGenKwh = +(kwp * 4.6).toFixed(1);
-  if (el('spec-daily-kwh')) el('spec-daily-kwh').textContent = dailyGenKwh + ' kWh';
-
-  const monthlyGenKwh = Math.round(dailyGenKwh * 30);
-  if (el('spec-monthly-kwh')) el('spec-monthly-kwh').textContent = monthlyGenKwh + ' kWh';
-
-  updateSimpleUsageSimulation();
-}
-
-function onSimpleLoadChange(val) {
-  const loadKwh = parseFloat(val);
-  sysConfig.dailyLoadKwh = loadKwh;
-  if (el('val-daily-load')) el('val-daily-load').textContent = loadKwh.toFixed(1) + ' kWh / Day';
-  updateSimpleUsageSimulation();
+  if (el('val-daily-load')) el('val-daily-load').textContent = `${sysConfig.dailyLoadKwh.toFixed(1)} kWh / Day`;
+  if (el('spec-total-kwp')) el('spec-total-kwp').textContent = `${kwp.toFixed(1)} kWp`;
+  if (el('spec-roof-area')) {
+    el('spec-roof-area').textContent = `${areaM2} m²`;
+    el('spec-roof-area').title = `${areaM2} m² (${areaFt2} sq ft)`;
+  }
+  if (el('spec-array-weight')) el('spec-array-weight').textContent = `${weightKg} kg`;
+  if (el('spec-inverter-kw'))  el('spec-inverter-kw').textContent  = `${inverterKw} kW`;
+  if (el('spec-formula-note')) {
+    el('spec-formula-note').innerHTML =
+      `<strong style="color:#F8FAFC">Select a city above</strong> or click on the map below to calculate location-specific daily &amp; monthly solar generation for your <span style="color:#FBBF24;font-weight:700">${kwp.toFixed(1)} kWp</span> array.`;
+  }
+  initDefaultUsageChart();
 }
 
 function updateSimpleUsageSimulation() {
-  const count = sysConfig.panelCount || 10;
-  const kwp = (count * 400) / 1000.0;
-  const dailyGenKwh = +(kwp * 4.6).toFixed(1);
-  const monthlyGenKwh = Math.round(dailyGenKwh * 30);
-  const loadKwh = sysConfig.dailyLoadKwh || 16.0;
+  // Read live inputs cleanly
+  const countVal = parseInt(el('cfg_panel_count')?.value, 10);
+  if (Number.isFinite(countVal)) sysConfig.panelCount = countVal;
+  const loadVal = parseFloat(el('cfg_daily_load')?.value);
+  if (Number.isFinite(loadVal)) sysConfig.dailyLoadKwh = loadVal;
 
-  if (el('val-panel-count')) el('val-panel-count').textContent = count + ' Panels';
-  if (el('spec-total-kwp')) el('spec-total-kwp').textContent = kwp.toFixed(1) + ' kWp';
-  if (el('spec-daily-kwh')) el('spec-daily-kwh').textContent = dailyGenKwh + ' kWh';
-  if (el('spec-monthly-kwh')) el('spec-monthly-kwh').textContent = monthlyGenKwh + ' kWh';
-
-  // Intuitive calculations:
-  // 1. Solar Coverage: what % of home daily electricity is met by solar
-  const coveragePct = Math.min(100, Math.round((dailyGenKwh / loadKwh) * 100));
-
-  // 2. Net Export / Import: surplus fed into the grid or grid import needed
-  const netExportKwh = +(dailyGenKwh - loadKwh).toFixed(1);
-
-  // 3. Financial savings: electricity displaced (at ₹8/kWh) + surplus export credit (at ₹3.5/kWh)
-  const directOffsetKwh = Math.min(dailyGenKwh, loadKwh);
-  const surplusKwh = Math.max(0, dailyGenKwh - loadKwh);
-  const monthlySavings = Math.round((directOffsetKwh * 8.0 + surplusKwh * 3.5) * 30);
-
-  if (el('kpi-solar-cov')) el('kpi-solar-cov').textContent = coveragePct + '%';
-  if (el('kpi-net-export')) {
-    el('kpi-net-export').textContent = (netExportKwh >= 0 ? '+' : '') + netExportKwh + ' kWh';
-    el('kpi-net-export').style.color = netExportKwh >= 0 ? '#38BDF8' : '#F59E0B';
-  }
-  if (el('kpi-monthly-savings')) el('kpi-monthly-savings').textContent = '₹' + monthlySavings.toLocaleString();
-
-  // Dynamic explanation box that always matches the exact numbers
-  const summaryBox = el('savings-summary-box');
-  if (summaryBox) {
-    const surplusText = netExportKwh >= 0
-      ? `Surplus <strong>+${netExportKwh} kWh/day</strong> is exported to the grid (Net Metering)`
-      : `Remaining <strong>${Math.abs(netExportKwh)} kWh/day</strong> is drawn from the local grid`;
-    const co2Tons = (dailyGenKwh * 365 * 0.82 / 1000).toFixed(1);
-    summaryBox.innerHTML = `Your <strong>${kwp.toFixed(1)} kWp</strong> solar system generates <strong>${dailyGenKwh} kWh/day</strong>, covering <strong>${coveragePct}%</strong> of your home's <strong>${loadKwh.toFixed(1)} kWh/day</strong> electricity demand. ${surplusText}, saving approximately <strong style="color:#FDE047">₹${monthlySavings.toLocaleString()}/month</strong> and avoiding <strong>~${co2Tons} Tons of CO₂</strong> per year.`;
+  const kwp = (sysConfig.panelCount * sysConfig.panelWatt) / 1000.0;
+  if (!systemCostManual) {
+    sysConfig.systemCost = estimateSystemCost(kwp, sysConfig.batteryKwh, sysConfig.currency);
+    if (el('cfg_system_cost')) el('cfg_system_cost').value = sysConfig.systemCost;
   }
 
-  // 24-Hour Power Curves for Chart
-  const labels = ['12 AM','2 AM','4 AM','6 AM','8 AM','10 AM','12 PM','2 PM','4 PM','6 PM','8 PM','10 PM'];
-  const hourMap = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
-  // Normalized demand distribution: morning peak 8 AM, evening peak 8 PM
-  const demandWeights = [0.03, 0.02, 0.02, 0.05, 0.10, 0.07, 0.06, 0.06, 0.08, 0.12, 0.11, 0.06];
-
-  const peakSolarKw = kwp * 0.82; // DC to AC efficiency derate
-  const solarGen = [];
-  const homeLoad = [];
-
-  for (let i = 0; i < 12; i++) {
-    const h = hourMap[i];
-    let sRatio = 0;
-    if (h >= 6 && h <= 18) {
-      sRatio = Math.sin(((h - 6) / 12) * Math.PI);
-    }
-    const sKw = +(peakSolarKw * sRatio).toFixed(2);
-    // 2-hour interval power (kW) = (loadKwh * weight) / 2 hours
-    const lKw = +((loadKwh * demandWeights[i]) / 2).toFixed(2);
-
-    solarGen.push(sKw);
-    homeLoad.push(lKw);
+  // Only simulate location-specific generation & ROI once a city/map location has been selected
+  const poaList = window.lastForecastData?.poa_ensemble_predictions;
+  const times   = window.lastForecastData?.times;
+  if (!Array.isArray(poaList) || poaList.length !== 24) {
+    renderStaticSpecsOnly();
+    return;
   }
+  const poaSunHours = poaList.reduce((a, b) => a + Number(b || 0), 0) / 1000.0;
 
-  renderSimpleUsageChart(labels, solarGen, homeLoad);
+  // Render immediately with local physics mirror for zero-latency slider responsiveness
+  const localSim = computeLocalHourlySimulation(poaList, times);
+  renderSimulationUI(localSim, poaSunHours);
+
+  // Sync with backend /api/system-simulation (debounced) for authoritative verification
+  clearTimeout(simDebounceTimer);
+  simDebounceTimer = setTimeout(async () => {
+    try {
+      const meta = CURRENCY_META[sysConfig.currency] || CURRENCY_META.INR;
+      const res = await fetchJ('/api/system-simulation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          panel_count: sysConfig.panelCount,
+          panel_watt: sysConfig.panelWatt,
+          efficiency: sysConfig.panelEff,
+          panel_tech: sysConfig.panelTech,
+          system_loss_pct: sysConfig.systemLoss,
+          battery_enabled: sysConfig.batteryKwh > 0,
+          battery_kwh: sysConfig.batteryKwh,
+          daily_load_kwh: sysConfig.dailyLoadKwh,
+          load_profile: 'residential',
+          tariff: sysConfig.importTariff,
+          grid_export_tariff: +(sysConfig.importTariff * meta.exportRatio).toFixed(2),
+          system_cost: sysConfig.systemCost,
+          subsidy_amount: 0,
+          currency: sysConfig.currency,
+          poa_hourly: poaList,
+        }),
+      }, 8000);
+      if (res && Array.isArray(res.hourly) && res.hourly.length === 24) {
+        const backendSim = {
+          times,
+          poaList,
+          solarKw:      res.hourly.map(r => r.solar_kw),
+          loadKw:       res.hourly.map(r => r.load_kw),
+          directKw:     res.hourly.map(r => r.direct_kw),
+          battChgKw:    res.hourly.map(r => r.batt_chg_kw),
+          battDisKw:    res.hourly.map(r => r.batt_dis_kw),
+          gridExportKw: res.hourly.map(r => r.grid_export_kw),
+          gridImportKw: res.hourly.map(r => r.grid_import_kw),
+          battSoc:      res.hourly.map(r => r.batt_soc_pct),
+          kwp:          res.total_kwp,
+          inverterKw:   res.inverter_ac_kw,
+          totSolar:     res.daily_solar_kwh,
+          totLoad:      res.daily_load_kwh,
+          totExp:       res.daily_grid_export_kwh,
+          totImp:       res.daily_grid_import_kwh,
+          selfSuffPct:  Math.round(res.self_sufficiency_pct),
+          selfConsPct:  Math.round(res.self_consumption_pct),
+          monthlySaving: Math.round(res.monthly_saving),
+          annualSaving:  Math.round(res.annual_saving),
+          paybackYears:  res.payback_years,
+          roiPct:        res.roi_pct,
+          lcoe:          res.lcoe,
+          areaM2:        res.area_sqm,
+          weightKg:      res.weight_kg,
+        };
+        renderSimulationUI(backendSim, poaSunHours);
+      }
+    } catch (e) { /* keep instant local physics result when offline */ }
+  }, 220);
 }
 
-function renderSimpleUsageChart(labels, solarGen, homeLoad) {
+function renderSimpleUsageChart(labels, solarGen, homeLoad, battSoc = [], showBatt = false) {
   const ctx = el('usage-balance-chart');
   if (!ctx) return;
   if (usageChart) { usageChart.destroy(); usageChart = null; }
 
+  const datasets = [
+    {
+      label: 'Solar Generation (kW AC)',
+      data: solarGen,
+      borderColor: '#F59E0B',
+      backgroundColor: 'rgba(245,158,11,0.20)',
+      borderWidth: 2.5,
+      tension: 0.35,
+      fill: true,
+      yAxisID: 'y'
+    },
+    {
+      label: 'Household Demand (kW)',
+      data: homeLoad,
+      borderColor: '#38BDF8',
+      backgroundColor: 'rgba(56,189,248,0.08)',
+      borderWidth: 2,
+      borderDash: [5, 4],
+      tension: 0.35,
+      fill: true,
+      yAxisID: 'y'
+    }
+  ];
+
+  if (showBatt && battSoc?.length) {
+    datasets.push({
+      label: 'Battery SoC (%)',
+      data: battSoc,
+      borderColor: '#A78BFA',
+      backgroundColor: 'transparent',
+      borderWidth: 2,
+      pointRadius: 2,
+      tension: 0.35,
+      yAxisID: 'y1'
+    });
+  }
+
+  const scales = {
+    x: {
+      ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, autoSkip: true, maxTicksLimit: 8 },
+      grid:  { color: 'rgba(255,255,255,0.04)' }
+    },
+    y: {
+      beginAtZero: true,
+      title: { display: true, text: 'Power (kW)', color: '#94A3B8', font: { family: 'Space Mono', size: 9 } },
+      ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 } },
+      grid:  { color: 'rgba(255,255,255,0.05)' }
+    }
+  };
+
+  if (showBatt && battSoc?.length) {
+    scales.y1 = {
+      beginAtZero: true,
+      max: 100,
+      position: 'right',
+      title: { display: true, text: 'Battery SoC %', color: '#A78BFA', font: { family: 'Space Mono', size: 9 } },
+      ticks: { color: '#A78BFA', font: { family: 'Space Mono', size: 9 } },
+      grid:  { drawOnChartArea: false }
+    };
+  }
+
   usageChart = new Chart(ctx.getContext('2d'), {
     type: 'line',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: 'Solar Generation (kW)',
-          data: solarGen,
-          borderColor: '#F59E0B',
-          backgroundColor: 'rgba(245,158,11,0.20)',
-          borderWidth: 2.5,
-          tension: 0.35,
-          fill: true
-        },
-        {
-          label: 'Household Demand (kW)',
-          data: homeLoad,
-          borderColor: '#38BDF8',
-          backgroundColor: 'rgba(56,189,248,0.08)',
-          borderWidth: 2,
-          borderDash: [5, 4],
-          tension: 0.35,
-          fill: true
-        }
-      ]
-    },
+    data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -2089,18 +2015,7 @@ function renderSimpleUsageChart(labels, solarGen, homeLoad) {
           bodyFont: { family: 'Space Mono', size: 10 }
         }
       },
-      scales: {
-        x: {
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, autoSkip: true, maxTicksLimit: 8 },
-          grid:  { color: 'rgba(255,255,255,0.04)' }
-        },
-        y: {
-          beginAtZero: true,
-          title: { display: true, text: 'Power (kW)', color: '#94A3B8', font: { family: 'Space Mono', size: 9 } },
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 } },
-          grid:  { color: 'rgba(255,255,255,0.05)' }
-        }
-      }
+      scales
     }
   });
 }
@@ -2154,7 +2069,6 @@ function closeMobileNav() {
   if (hdr) hdr.classList.remove('menu-active');
 }
 
-// Close mobile nav on outside click or escape
 document.addEventListener('click', (e) => {
   const hdr = document.querySelector('header');
   if (hdr && !hdr.contains(e.target)) {
@@ -2185,13 +2099,12 @@ document.addEventListener('DOMContentLoaded', () => {
   initDefaultChart();
   loadMetrics();
   initMap();
+  initMapSearch();
   initNavScrollSpy();
-  el('city-input')?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') fetchCity();
-  });
+  initCityAutocomplete();
 
-  // Initialize simple setup & usage charts
-  updateSimpleUsageSimulation();
+  // Keep location-based forecast & savings empty until the user chooses a city or map point
+  renderStaticSpecsOnly();
 
   // Initialize auto-refresh engine (defaults to 5 min ON)
   initAutoRefresh();

@@ -17,13 +17,18 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/css/style.css?v=39"/>
+  <link rel="stylesheet" href="/static/css/style.css?v=44"/>
   <style>
     .leaflet-control-attribution{display:none}
-    .leaflet-control-zoom a{background:rgba(30,41,59,.95)!important;color:#F59E0B!important;border-color:rgba(245,158,11,.3)!important}
-    .leaflet-popup-content-wrapper{background:rgba(30,41,59,.97);color:#e2e8f8;border:1px solid rgba(245,158,11,.25);border-radius:12px;font-family:'Space Mono',monospace;font-size:.78rem}
-    .leaflet-popup-tip{background:rgba(30,41,59,.97)}
-    .leaflet-tile { filter: invert(100%) hue-rotate(180deg) sepia(5%) brightness(90%) contrast(1.15) !important; }
+    #location-map{background:#e5e3df}
+    #location-map.map-mode-dark{background:#0b1220}
+    .leaflet-control-zoom{border:none!important;box-shadow:0 2px 10px rgba(0,0,0,.28)!important;border-radius:10px!important;overflow:hidden}
+    .leaflet-control-zoom a{background:#ffffff!important;color:#3c4043!important;border-color:#e2e8f0!important;font-weight:700!important;width:34px!important;height:34px!important;line-height:34px!important}
+    .leaflet-control-zoom a:hover{background:#f8fafc!important;color:#111827!important}
+    .map-mode-dark .leaflet-control-zoom a{background:rgba(15,23,42,.95)!important;color:#FBBF24!important;border-color:rgba(255,255,255,.12)!important}
+    #location-map.map-mode-dark .leaflet-tile{filter:invert(100%) hue-rotate(180deg) sepia(5%) brightness(92%) contrast(1.12)!important}
+    .leaflet-popup-content-wrapper{background:rgba(15,23,42,.97);color:#e2e8f8;border:1px solid rgba(251,191,36,.35);border-radius:12px;font-family:'Inter',sans-serif;font-size:.82rem;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+    .leaflet-popup-tip{background:rgba(15,23,42,.97)}
     
     /* Simple 2-column cards for Panel Setup & Usage */
     .simple-setup-grid {
@@ -254,10 +259,15 @@
       </div>
     </div>
     <div class="cb-search-center">
-      <div class="cb-input-container">
-        <span class="cb-pin">📍</span>
-        <input class="cb-input-box" type="text" id="city-input" onclick="this.select()"
-               placeholder="Enter a city (e.g., Tirupati, Bengaluru, Hyderabad)" value="" inputmode="search" autocomplete="off"/>
+      <div class="cb-autocomplete-wrap">
+        <div class="cb-input-container" id="city-input-wrap">
+          <span class="cb-pin">📍</span>
+          <input class="cb-input-box" type="text" id="city-input" onclick="this.select()"
+                 placeholder="Enter a city (e.g., Tirupati, Bengaluru, Hyderabad)" value=""
+                 inputmode="search" autocomplete="off"
+                 aria-autocomplete="list" aria-controls="city-suggestions" aria-expanded="false"/>
+        </div>
+        <div class="cb-suggestions hidden" id="city-suggestions" role="listbox"></div>
       </div>
       <button class="btn-fetch-accent" id="city-btn" onclick="fetchCity()">
         ☁️ Fetch Weather
@@ -485,43 +495,56 @@
         <div class="card-sub-txt">Predicted solar irradiance (W/m²) for the next 24 hours</div>
       </div>
       <div class="loc-row">
-        <div class="field" style="max-width:130px">
-          <label>LATITUDE</label>
-          <input type="number" id="lat" value="" placeholder="e.g. 13.6288" step="0.0001" inputmode="decimal" onclick="this.select()"/>
+        <div class="loc-inputs-grid">
+          <div class="field">
+            <label>LATITUDE</label>
+            <input type="number" id="lat" value="" placeholder="e.g. 17.3850" step="0.0001" inputmode="decimal" onclick="this.select()"/>
+          </div>
+          <div class="field">
+            <label>LONGITUDE</label>
+            <input type="number" id="lon" value="" placeholder="e.g. 78.4867" step="0.0001" inputmode="decimal" onclick="this.select()"/>
+          </div>
+          <div class="field">
+            <label>TILT (°)</label>
+            <input type="number" id="panel_tilt" value="16" min="0" max="90" step="1" inputmode="numeric" onchange="onTiltAzimuthChange()" onclick="this.select()"/>
+          </div>
+          <div class="field">
+            <label>AZIMUTH (°)</label>
+            <input type="number" id="panel_azimuth" value="180" min="0" max="360" step="1" inputmode="numeric" onchange="onTiltAzimuthChange()" onclick="this.select()" title="180° = South facing (India / N.Hemisphere)"/>
+          </div>
         </div>
-        <div class="field" style="max-width:130px">
-          <label>LONGITUDE</label>
-          <input type="number" id="lon" value="" placeholder="e.g. 79.4192" step="0.0001" inputmode="decimal" onclick="this.select()"/>
-        </div>
-        <input type="hidden" id="panel_tilt" value="20"/>
-        <input type="hidden" id="panel_azimuth" value="180"/>
         <input type="hidden" id="panel_efficiency_pct" value="20"/>
-        <button class="btn-analyze" id="analyze-btn" onclick="refreshChart()">
-          📈 Analyze 24h Profile
-        </button>
+        <div class="loc-actions-row">
+          <button type="button" class="pv-opt-btn" onclick="autoOptimizeOrientation()" title="Auto-set optimal panel tilt &amp; azimuth for this latitude">
+            🧭 Auto-Tilt
+          </button>
+          <button class="btn-analyze" id="analyze-btn" onclick="refreshChart()">
+            📈 Analyze 24h Profile
+          </button>
+        </div>
       </div>
 
-      <!-- 3 Forecast Highlight Metric Cards (Mockup Panel 1) -->
+      <!-- 3 Forecast Highlight Metric Cards -->
       <div class="forecast-metrics-strip">
         <div class="fms-card fms-peak">
           <div class="fms-icon">☀️</div>
           <div class="fms-info">
             <div class="fms-lbl">Peak Irradiance</div>
-            <div class="fms-val gold" id="fc-peak-val">925 W/m²</div>
+            <div class="fms-val gold" id="fc-peak-val">—</div>
           </div>
         </div>
         <div class="fms-card fms-energy">
           <div class="fms-icon">⚡</div>
           <div class="fms-info">
             <div class="fms-lbl">Estimated Energy</div>
-            <div class="fms-val cyan" id="fc-energy-val">5.8 kWh/m²</div>
+            <div class="fms-val cyan" id="fc-energy-val">—</div>
           </div>
         </div>
         <div class="fms-card fms-window">
           <div class="fms-icon">⏰</div>
           <div class="fms-info">
             <div class="fms-lbl">Best Generation</div>
-            <div class="fms-val green" id="fc-window-val">11:00 AM – 2:00 PM</div>
+            <div class="fms-val green" id="fc-window-val">—</div>
           </div>
         </div>
       </div>
@@ -562,20 +585,20 @@
             <tr>
               <td><span class="m-dot cyan-bg"></span>Random Forest</td>
               <td class="td-num cyan" id="tbl-rf-r2">0.953</td>
-              <td class="td-num" id="tbl-rf-rmse">38.6</td>
-              <td class="td-num" id="tbl-rf-mae">27.4</td>
+              <td class="td-num" id="tbl-rf-rmse">63.5</td>
+              <td class="td-num" id="tbl-rf-mae">39.3</td>
             </tr>
             <tr>
               <td><span class="m-dot violet-bg"></span>XGBoost</td>
-              <td class="td-num violet" id="tbl-xgb-r2">0.958</td>
-              <td class="td-num" id="tbl-xgb-rmse">36.1</td>
-              <td class="td-num" id="tbl-xgb-mae">25.8</td>
+              <td class="td-num violet" id="tbl-xgb-r2">0.965</td>
+              <td class="td-num" id="tbl-xgb-rmse">54.9</td>
+              <td class="td-num" id="tbl-xgb-mae">34.3</td>
             </tr>
             <tr class="ens-row">
               <td><span class="m-star">⭐</span><strong>Ensemble (RF + XGB)</strong></td>
-              <td class="td-num gold-bold" id="tbl-ens-r2">0.960</td>
-              <td class="td-num gold-bold" id="tbl-ens-rmse">34.9</td>
-              <td class="td-num gold-bold" id="tbl-ens-mae">24.5</td>
+              <td class="td-num gold-bold" id="tbl-ens-r2">0.961</td>
+              <td class="td-num gold-bold" id="tbl-ens-rmse">57.9</td>
+              <td class="td-num gold-bold" id="tbl-ens-mae">36.8</td>
             </tr>
           </tbody>
         </table>
@@ -616,26 +639,26 @@
     </div>
   </div>
 
-  <!-- 3 Analytics Highlight Metric Pills (Mockup Panel 4) -->
+  <!-- 3 Analytics Highlight Metric Pills -->
   <div class="analytics-metrics-strip">
     <div class="ams-card">
       <div class="ams-icon">🎯</div>
       <div>
-        <div class="ams-val gold">96%</div>
-        <div class="ams-lbl">Model Accuracy</div>
+        <div class="ams-val gold" id="ams-acc-val">96%</div>
+        <div class="ams-lbl">Model Accuracy (R²)</div>
       </div>
     </div>
     <div class="ams-card">
       <div class="ams-icon">⚡</div>
       <div>
-        <div class="ams-val cyan">+12%</div>
-        <div class="ams-lbl">Energy Yield (Est.)</div>
+        <div class="ams-val cyan" id="ams-yield-val">—</div>
+        <div class="ams-lbl">Forecast Peak Sun Hrs</div>
       </div>
     </div>
     <div class="ams-card">
       <div class="ams-icon">🌱</div>
       <div>
-        <div class="ams-val green">2.1 tons</div>
+        <div class="ams-val green" id="ams-co2-val">—</div>
         <div class="ams-lbl">CO₂ Savings (Annual)</div>
       </div>
     </div>
@@ -650,15 +673,39 @@
         <div class="card-ttl">Rooftop Solar System Sizing</div>
       </div>
       <p style="font-size:0.8rem;color:#94A3B8;margin-bottom:16px">
-        Adjust the number of rooftop solar panels to calculate daily and monthly clean power output.
+        Configure your rooftop panels, wattage, real-world losses, and battery backup using live AI irradiance.
       </p>
 
       <div class="slider-group">
         <div class="slider-hd">
-          <span class="slider-lbl">SOLAR PANELS (400W MONO-PERC)</span>
+          <span class="slider-lbl" id="lbl-panel-spec">SOLAR PANELS (400W MONO-PERC)</span>
           <span class="slider-val" id="val-panel-count">10 Panels</span>
         </div>
-        <input type="range" class="custom-range" id="cfg_panel_count" min="2" max="32" value="10" step="1" oninput="onSimplePanelCountChange(this.value)"/>
+        <input type="range" class="custom-range" id="cfg_panel_count" min="2" max="40" value="10" step="1" oninput="onSimplePanelCountChange(this.value)"/>
+      </div>
+
+      <div class="pv-mini-grid">
+        <div class="field">
+          <label>PANEL WATTAGE</label>
+          <select id="cfg_panel_watt" onchange="onRealWorldConfigChange()">
+            <option value="400" selected>400W Mono-PERC</option>
+            <option value="450">450W N-Type</option>
+            <option value="550">550W Bifacial</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>SYSTEM LOSSES (%)</label>
+          <input type="number" id="cfg_system_loss" value="14" min="0" max="35" step="1" inputmode="numeric" onchange="onRealWorldConfigChange()"/>
+        </div>
+        <div class="field">
+          <label>BATTERY ESS (kWh)</label>
+          <select id="cfg_battery_kwh" onchange="onRealWorldConfigChange()">
+            <option value="0" selected>0 kWh (Grid-Tied)</option>
+            <option value="5">5 kWh LiFePO4</option>
+            <option value="10">10 kWh LiFePO4</option>
+            <option value="15">15 kWh LiFePO4</option>
+          </select>
+        </div>
       </div>
 
       <div class="stat-pill-row">
@@ -668,16 +715,35 @@
         </div>
         <div class="stat-pill">
           <div class="stat-pill-lbl">DAILY GENERATION</div>
-          <div class="stat-pill-val cyan" id="spec-daily-kwh">18.4 kWh</div>
+          <div class="stat-pill-val cyan" id="spec-daily-kwh">—</div>
         </div>
         <div class="stat-pill">
           <div class="stat-pill-lbl">MONTHLY GENERATION</div>
-          <div class="stat-pill-val violet" id="spec-monthly-kwh">552 kWh</div>
+          <div class="stat-pill-val violet" id="spec-monthly-kwh">—</div>
         </div>
       </div>
 
-      <div style="margin-top:18px;padding:12px;background:rgba(255,255,255,0.03);border-radius:8px;font-size:0.75rem;color:#94A3B8;line-height:1.6">
-        <strong style="color:#F8FAFC">How it works:</strong> System Capacity (4.0 kWp) × ~4.6 Peak Sun Hours (derived from AI irradiance forecast) × 86% System Efficiency = <span style="color:#38BDF8;font-weight:700">18.4 kWh/day</span>.
+      <div class="pv-sub-pills">
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">ROOF AREA</div>
+          <div class="pv-sub-pill-val" id="spec-roof-area">24.2 m²</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">DEAD LOAD</div>
+          <div class="pv-sub-pill-val" id="spec-array-weight">275 kg</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">INVERTER (AC)</div>
+          <div class="pv-sub-pill-val" id="spec-inverter-kw">3.4 kW</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">AI POA SUN HRS</div>
+          <div class="pv-sub-pill-val" id="spec-sun-hrs">—</div>
+        </div>
+      </div>
+
+      <div id="spec-formula-note" style="margin-top:16px;padding:12px;background:rgba(255,255,255,0.03);border-radius:8px;font-size:0.75rem;color:#94A3B8;line-height:1.6">
+        <strong style="color:#F8FAFC">Select a city above</strong> or click on the map below to calculate location-specific daily &amp; monthly solar generation for your <span style="color:#FBBF24;font-weight:700">4.0 kWp</span> array.
       </div>
     </div>
 
@@ -688,7 +754,7 @@
         <div class="card-ttl">Home Consumption &amp; Electric Bill Savings</div>
       </div>
       <p style="font-size:0.8rem;color:#94A3B8;margin-bottom:16px">
-        Compare rooftop solar power against your home's electricity usage to compute savings and grid export.
+        Compare rooftop solar power against your home's electricity usage, tariff, and installation payback.
       </p>
 
       <div class="slider-group">
@@ -696,26 +762,65 @@
           <span class="slider-lbl">HOME ELECTRICITY DEMAND</span>
           <span class="slider-val" id="val-daily-load">16.0 kWh / Day</span>
         </div>
-        <input type="range" class="custom-range" id="cfg_daily_load" min="5" max="40" value="16" step="1" oninput="onSimpleLoadChange(this.value)"/>
+        <input type="range" class="custom-range" id="cfg_daily_load" min="5" max="80" value="16" step="1" oninput="onSimpleLoadChange(this.value)"/>
+      </div>
+
+      <div class="pv-mini-grid">
+        <div class="field">
+          <label>CURRENCY</label>
+          <select id="cfg_currency" onchange="onCurrencySelectChange(this.value)">
+            <option value="INR" selected>INR (₹)</option>
+            <option value="USD">USD ($)</option>
+            <option value="EUR">EUR (€)</option>
+            <option value="GBP">GBP (£)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>TARIFF (/kWh)</label>
+          <input type="number" id="cfg_import_tariff" value="8.0" min="0.01" max="100" step="0.1" inputmode="decimal" onchange="onRealWorldConfigChange()"/>
+        </div>
+        <div class="field">
+          <label>NET SYSTEM COST</label>
+          <input type="number" id="cfg_system_cost" value="180000" min="100" step="1000" inputmode="numeric" onchange="onSystemCostManualChange()"/>
+        </div>
       </div>
 
       <div class="stat-pill-row">
         <div class="stat-pill">
-          <div class="stat-pill-lbl">SOLAR COVERAGE</div>
-          <div class="stat-pill-val green" id="kpi-solar-cov">100%</div>
+          <div class="stat-pill-lbl" id="lbl-solar-cov">DIRECT SELF-USE</div>
+          <div class="stat-pill-val green" id="kpi-solar-cov">—</div>
         </div>
         <div class="stat-pill">
           <div class="stat-pill-lbl">GRID EXPORT / NET</div>
-          <div class="stat-pill-val cyan" id="kpi-net-export">+2.4 kWh</div>
+          <div class="stat-pill-val cyan" id="kpi-net-export">—</div>
         </div>
         <div class="stat-pill">
-          <div class="stat-pill-lbl">MONTHLY BILL SAVINGS</div>
-          <div class="stat-pill-val gold" id="kpi-monthly-savings">₹3,840</div>
+          <div class="stat-pill-lbl">MONTHLY SAVINGS</div>
+          <div class="stat-pill-val gold" id="kpi-monthly-savings">—</div>
         </div>
       </div>
 
-      <div id="savings-summary-box" style="margin-top:18px;padding:12px;background:rgba(16,185,129,0.08);border-left:3px solid #10B981;border-radius:8px;font-size:0.75rem;color:#E2E8F0;line-height:1.6">
-        Your solar system generates <strong>18.4 kWh/day</strong>, meeting <strong>100%</strong> of your home's <strong>16.0 kWh/day</strong> consumption. Surplus <strong>+2.4 kWh/day</strong> is exported to the grid, saving ~<strong style="color:#FDE047">₹3,840/month</strong> and avoiding <strong>~5.5 tons of CO₂</strong> yearly.
+      <div class="pv-sub-pills">
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">SELF-CONSUMPTION</div>
+          <div class="pv-sub-pill-val" id="kpi-self-cons-pct">—</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">PAYBACK PERIOD</div>
+          <div class="pv-sub-pill-val" id="kpi-payback">—</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">SOLAR LCOE</div>
+          <div class="pv-sub-pill-val" id="kpi-lcoe">—</div>
+        </div>
+        <div class="pv-sub-pill">
+          <div class="pv-sub-pill-lbl">ANNUAL ROI</div>
+          <div class="pv-sub-pill-val" id="kpi-annual-roi">—</div>
+        </div>
+      </div>
+
+      <div id="savings-summary-box" style="margin-top:16px;padding:12px;background:rgba(56,189,248,0.06);border-left:3px solid #38BDF8;border-radius:8px;font-size:0.75rem;color:#CBD5E1;line-height:1.6">
+        Select a city above or click anywhere on the map below to simulate real-time solar generation, net metering, and monthly bill savings.
       </div>
     </div>
 
@@ -736,30 +841,66 @@
   </div>
 
   <!-- ══════════════════════ GEOSPATIAL MAP ══════════════════════ -->
-  <div class="section-wrap">
+  <div class="section-wrap" id="map-section">
     <div class="section-head">
       <div class="sh-icon">🗺️</div>
       <div>
-        <div class="sh-title">Interactive Geospatial Coordinates Picker</div>
-        <div class="sh-sub">Drag the pin anywhere worldwide — dynamically tests out-of-distribution model generalization</div>
+        <div class="sh-title">Interactive Location, Town &amp; Rooftop Solar Map</div>
+        <div class="sh-sub">Search any town, village, area or PIN code, use GPS, or click the map / enter Lat &amp; Lon to predict solar radiation</div>
       </div>
     </div>
     <div class="card map-card">
+      <div class="map-toolbar">
+        <div class="map-search-wrap">
+          <div class="map-search-box" id="map-search-box">
+            <span>🔍</span>
+            <input type="text" id="map-search-input" class="map-search-inp"
+                   placeholder="Search small town, village, area or PIN (e.g. Chandragiri, 517501)…"
+                   autocomplete="off" inputmode="search"/>
+          </div>
+          <div class="cb-suggestions hidden" id="map-suggestions" role="listbox"></div>
+        </div>
+        <div class="map-tools-right">
+          <button type="button" class="map-tool-btn map-gps-btn" onclick="useMyLocationOnMap()" title="Use current GPS location">
+            📍 My GPS
+          </button>
+          <div class="map-layer-group" role="group" aria-label="Map view style">
+            <button type="button" class="map-layer-btn active" id="map-btn-street" onclick="setMapLayer('street')">🗺️ Google Map</button>
+            <button type="button" class="map-layer-btn" id="map-btn-sat" onclick="setMapLayer('satellite')">🛰️ Satellite</button>
+            <button type="button" class="map-layer-btn" id="map-btn-dark" onclick="setMapLayer('dark')">🌙 Dark</button>
+          </div>
+        </div>
+      </div>
+
       <div id="location-map"></div>
+
+      <div class="map-live-readout hidden" id="map-live-readout">
+        <div class="mlr-place">
+          <span class="mlr-dot"></span>
+          <strong id="map-place-name">Selected Location</strong>
+        </div>
+        <div class="mlr-stats">
+          <span class="mlr-pill gold">☀️ Now: <strong id="map-now-rad">—</strong> W/m²</span>
+          <span class="mlr-pill cyan">⚡ 24h Energy: <strong id="map-day-kwh">—</strong> kWh/m²</span>
+          <span class="mlr-pill green">🌤️ Peak: <strong id="map-peak-rad">—</strong> W/m²</span>
+        </div>
+      </div>
+
       <div class="map-footer">
-        <div class="coord-box">
+        <div class="coord-box coord-inputs-box">
           <div class="coord-item">
-            <span class="coord-key">LAT</span>
-            <span class="coord-val" id="map-lat-display">—</span>
+            <label class="coord-key" for="map-lat-input">LAT</label>
+            <input type="number" id="map-lat-input" class="coord-inp" placeholder="13.6288" step="0.0001" min="-90" max="90" inputmode="decimal"/>
           </div>
           <div class="coord-sep">·</div>
           <div class="coord-item">
-            <span class="coord-key">LON</span>
-            <span class="coord-val" id="map-lon-display">—</span>
+            <label class="coord-key" for="map-lon-input">LON</label>
+            <input type="number" id="map-lon-input" class="coord-inp" placeholder="79.4192" step="0.0001" min="-180" max="180" inputmode="decimal"/>
           </div>
+          <button type="button" class="map-go-btn" onclick="jumpToMapInputs()" title="Move pin and predict at entered Latitude &amp; Longitude">Go</button>
         </div>
         <button class="btn-primary" onclick="predictFromMap()">
-          📈 Predict for Selected Coordinates
+          📈 Predict &amp; View Full Report
         </button>
       </div>
     </div>
@@ -797,7 +938,7 @@
       </div>
       <div class="ft-tech-pill">
         <span class="fp-dot cyan"></span>
-        <span>XGBoost Gradient Boosting (R² 0.958)</span>
+        <span>XGBoost Gradient Boosting (R² 0.965)</span>
       </div>
       <div class="ft-tech-pill">
         <span class="fp-dot violet"></span>
@@ -839,6 +980,6 @@
   </footer>
 
 </div>
-<script src="/static/js/app.js?v=28"></script>
+<script src="/static/js/app.js?v=38"></script>
 </body>
 </html>

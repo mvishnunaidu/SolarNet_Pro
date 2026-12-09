@@ -12,8 +12,8 @@ Endpoints NEVER break — always return usable data.
 """
 
 from flask import Flask, render_template, request, jsonify, make_response
-import joblib, numpy as np, requests, os, math
-from datetime import datetime
+import joblib, numpy as np, requests, os, math, calendar
+from datetime import datetime, timezone, timedelta
 import pandas as pd
 import time
 
@@ -27,22 +27,118 @@ try:
 except ImportError:
     pass
 
+
+def _safe_num(val, default, lo=None, hi=None, as_int=False):
+    """Safely parse int/float from arbitrary JSON/form input without crashing on None/empty/NaN."""
+    try:
+        if val is None or (isinstance(val, str) and not val.strip()):
+            num = float(default)
+        else:
+            num = float(val)
+        if not math.isfinite(num):
+            num = float(default)
+    except (ValueError, TypeError):
+        num = float(default)
+    if lo is not None:
+        num = max(float(lo), num)
+    if hi is not None:
+        num = min(float(hi), num)
+    return int(round(num)) if as_int else num
+
+
+def _safe_bool(val, default=False):
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return bool(val)
+
+
+def _lon_tz_name(lon: float) -> str:
+    """Estimate an IANA fixed-offset timezone name from longitude for offline fallbacks."""
+    offset_h = max(-12, min(14, int(round(float(lon) / 15.0))))
+    if offset_h == 0:
+        return "UTC"
+    # Note: POSIX Etc/GMT signs are inverted (Etc/GMT-5 is UTC+5)
+    sign = "-" if offset_h > 0 else "+"
+    return f"Etc/GMT{sign}{abs(offset_h)}"
+
+
+def _localize_safe(year: int, month: int, day: int, hour: int, tz_name: str, lon: float = 0.0):
+    """Build a tz-aware pandas Timestamp safely, surviving invalid dates, bad tz names, and DST gaps."""
+    max_day = calendar.monthrange(int(year), int(month))[1]
+    safe_day = max(1, min(int(day), max_day))
+    naive = datetime(int(year), int(month), safe_day, int(hour))
+    tz_candidates = [str(tz_name or "").strip(), _lon_tz_name(lon), "UTC"]
+    for tz in tz_candidates:
+        if not tz:
+            continue
+        try:
+            ts = pd.Timestamp(naive)
+            return ts.tz_localize(tz, nonexistent="shift_forward", ambiguous=True)
+        except Exception:
+            continue
+    offset_h = max(-12, min(14, int(round(float(lon) / 15.0))))
+    return pd.Timestamp(naive, tz=timezone(timedelta(hours=offset_h)))
+
+
+def _solar_position_fallback(lat: float, lon: float, year: int, month: int, day: int, hour: int, tz_name: str):
+    """Astronomical fallback for solar zenith/elevation/azimuth/airmass/extra_radiation when pvlib fails."""
+    ts = _localize_safe(year, month, day, hour, tz_name, lon)
+    utc_dt = ts.tz_convert("UTC")
+    doy = utc_dt.timetuple().tm_yday
+    utc_hour = utc_dt.hour + utc_dt.minute / 60.0
+    # Spencer solar declination & equation of time
+    gamma = 2.0 * math.pi * (doy - 1) / 365.0
+    decl = (0.006918 - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
+            - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
+            - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma))
+    eot_min = 229.18 * (0.000075 + 0.001868 * math.cos(gamma) - 0.032077 * math.sin(gamma)
+                        - 0.014615 * math.cos(2 * gamma) - 0.040849 * math.sin(2 * gamma))
+    solar_time_hr = (utc_hour + float(lon) / 15.0 + eot_min / 60.0) % 24.0
+    ha = math.radians((solar_time_hr - 12.0) * 15.0)
+    lat_r = math.radians(float(lat))
+    cos_z = max(-1.0, min(1.0, math.sin(lat_r) * math.sin(decl) + math.cos(lat_r) * math.cos(decl) * math.cos(ha)))
+    zenith = math.degrees(math.acos(cos_z))
+    elevation = 90.0 - zenith
+    # Solar azimuth (0=N, 90=E, 180=S, 270=W)
+    sin_z = math.sin(math.radians(zenith))
+    if sin_z > 1e-6:
+        cos_az = (math.sin(decl) - math.sin(lat_r) * cos_z) / (math.cos(lat_r) * sin_z + 1e-9)
+        cos_az = max(-1.0, min(1.0, cos_az))
+        az = math.degrees(math.acos(cos_az))
+        if math.sin(ha) > 0:
+            az = 360.0 - az
+    else:
+        az = 180.0
+    if elevation > 0:
+        am = 1.0 / (cos_z + 0.50572 * ((96.07995 - zenith) ** -1.6364))
+    else:
+        am = 0.0
+    extra = 1367.0 * (1.00011 + 0.034221 * math.cos(gamma) + 0.00128 * math.sin(gamma)
+                      + 0.000719 * math.cos(2 * gamma) + 0.000077 * math.sin(2 * gamma))
+    return zenith, az, elevation, am, extra
+
+
 def validate_inputs(data):
-    """Clamps input dict to physically meaningful ranges."""
+    """Clamps input dict to physically meaningful ranges safely."""
+    data = data if isinstance(data, dict) else {}
     return {
-        "temperature": max(-50.0, min(140.0, float(data.get("temperature", 88)))),
-        "pressure":    max(20.0,  min(32.0,  float(data.get("pressure", 29.8)))),
-        "humidity":    max(0.0,   min(100.0, float(data.get("humidity", 55)))),
-        "wind_dir":    max(0.0,   min(360.0, float(data.get("wind_dir", 200)))),
-        "speed":       max(0.0,   min(150.0, float(data.get("speed", 8)))),
-        "hour":        max(0,     min(23,    int(data.get("hour", 12)))),
-        "day":         max(1,     min(31,    int(data.get("day", 15)))),
-        "month":       max(1,     min(12,    int(data.get("month", 6)))),
-        "year":        max(2000,  min(2100,  int(data.get("year", datetime.now().year)))),
-        "lat":         max(-90.0, min(90.0,  float(data.get("lat", DEFAULT_LAT)))),
-        "lon":         max(-180.0,min(180.0, float(data.get("lon", DEFAULT_LON)))),
-        "tz_name":     str(data.get("tz_name", DEFAULT_TZ)),
-        "use_live":    bool(data.get("use_live", False)),
+        "temperature": _safe_num(data.get("temperature"), 88.0, -50.0, 140.0),
+        "pressure":    _safe_num(data.get("pressure"), 29.8, 20.0, 32.0),
+        "humidity":    _safe_num(data.get("humidity"), 55.0, 0.0, 100.0),
+        "wind_dir":    _safe_num(data.get("wind_dir"), 200.0, 0.0, 360.0),
+        "speed":       _safe_num(data.get("speed"), 8.0, 0.0, 150.0),
+        "hour":        _safe_num(data.get("hour"), 12, 0, 23, as_int=True),
+        "day":         _safe_num(data.get("day"), 15, 1, 31, as_int=True),
+        "month":       _safe_num(data.get("month"), 6, 1, 12, as_int=True),
+        "year":        _safe_num(data.get("year"), datetime.now().year, 2000, 2100, as_int=True),
+        "lat":         _safe_num(data.get("lat"), DEFAULT_LAT, -90.0, 90.0),
+        "lon":         _safe_num(data.get("lon"), DEFAULT_LON, -180.0, 180.0),
+        "tz_name":     str(data.get("tz_name") or DEFAULT_TZ),
+        "use_live":    _safe_bool(data.get("use_live"), False),
     }
 
 # ── Headers: no-cache + CORS (fixes 405 on preflight) ────────
@@ -74,9 +170,13 @@ DEFAULT_PANEL_EFFICIENCY = 0.20
 DEFAULT_LAT = 13.6288
 DEFAULT_LON = 79.4192
 DEFAULT_TZ  = "Asia/Kolkata"
+# Restrict autocomplete suggestions to India ('IN').
+# Set to None to enable worldwide city suggestions later.
+SUGGEST_COUNTRY_FILTER = "IN"
 
 FORECAST_CACHE = {}
 FORECAST_CACHE_TTL = 300
+REVERSE_GEO_CACHE = {}
 DATASET_PROFILES = {}   # month -> hour -> mean_radiation
 
 # ── Monthly solar declination angles ─────────────────────────
@@ -178,22 +278,26 @@ def get_dataset_radiation(month: int, hour: int, lat: float = DEFAULT_LAT) -> fl
 
 
 def build_fallback_forecast(lat: float, lon: float, month: int) -> dict:
-    """Build 24-hour fallback forecast from dataset + synthetic model."""
-    now  = datetime.now()
+    """Build a local-day 24-hour (00:00..23:00) fallback forecast in the location's timezone."""
+    tz_local = _lon_tz_name(float(lon))
+    now_local = pd.Timestamp.now(tz=tz_local)
+    max_day = calendar.monthrange(int(now_local.year), int(month))[1]
+    safe_day = max(1, min(int(now_local.day), max_day))
     times, temps, pressures, hums, wdirs, wspeeds = [], [], [], [], [], []
     wx = synthetic_weather(lat, lon, month)
-    for i in range(24):
-        hr  = (now.hour + i) % 24
-        day = now.day + (now.hour + i) // 24
-        ts  = f"{now.year}-{month:02d}-{min(day,28):02d}T{hr:02d}:00"
+    base_temp = float(wx["temperature"])
+    for hr in range(24):
+        ts = f"{now_local.year:04d}-{int(month):02d}-{safe_day:02d}T{hr:02d}:00"
         times.append(ts)
-        temps.append(wx["temperature"] + (i % 8) * 0.5 - 2.0)
+        # Diurnal temperature curve: coolest near 5 AM, warmest near 2 PM
+        diurnal_delta = -6.0 * math.cos(2.0 * math.pi * (hr - 14) / 24.0)
+        temps.append(round(base_temp + diurnal_delta, 1))
         pressures.append(wx["pressure"])
-        hums.append(wx["humidity"])
+        hums.append(int(max(15, min(95, wx["humidity"] - diurnal_delta * 1.2))))
         wdirs.append(wx["wind_dir"])
         wspeeds.append(wx["wind_speed"])
     return {
-        "tz_name": DEFAULT_TZ, "times": times,
+        "tz_name": tz_local, "times": times,
         "temperature_f": temps, "pressure_inhg": pressures,
         "humidity": hums, "wind_dir": wdirs, "wind_speed_mph": wspeeds,
         "_is_synthetic": True,
@@ -241,17 +345,18 @@ M = load_models()
 def run_single(temp, pressure, humidity, wind_dir, speed,
                hour, day, month, year,
                lat=DEFAULT_LAT, lon=DEFAULT_LON, tz_name=DEFAULT_TZ):
-    try:
-        doy = (datetime(int(year), int(month), int(day)) - datetime(int(year), 1, 1)).days + 1
-    except Exception:
-        doy = 180
+    max_day = calendar.monthrange(int(year), int(month))[1]
+    safe_day = max(1, min(int(day), max_day))
+    ts = _localize_safe(int(year), int(month), safe_day, int(hour), tz_name, float(lon))
+    doy = int(ts.timetuple().tm_yday)
 
-    solar_zenith = solar_azimuth = solar_elevation = solar_air_mass_rel = extra_radiation = 0.0
+    solar_zenith, solar_azimuth, solar_elevation, solar_air_mass_rel, extra_radiation = (
+        _solar_position_fallback(float(lat), float(lon), int(year), int(month), safe_day, int(hour), str(ts.tzinfo))
+    )
     if PVLIB_OK:
         try:
-            ts          = pd.Timestamp(datetime(int(year), int(month), int(day), int(hour)), tz=str(tz_name))
             times_index = pd.DatetimeIndex([ts])
-            location    = Location(latitude=float(lat), longitude=float(lon), tz=str(tz_name))
+            location    = Location(latitude=float(lat), longitude=float(lon), tz=ts.tz)
             solpos      = location.get_solarposition(times_index)
             solar_zenith    = float(solpos["apparent_zenith"].values[0])
             solar_azimuth   = float(solpos["azimuth"].values[0])
@@ -262,15 +367,19 @@ def run_single(temp, pressure, humidity, wind_dir, speed,
         except Exception:
             pass
 
+    # Physical astronomical horizon guard:
+    # Solar_Prediction.csv only contains daytime hours (06:00-19:00), so tree models
+    # cannot learn night = 0 on their own. When sun is below horizon, GHI is strictly 0.0.
+    if solar_elevation <= 0.0:
+        return 0.0, 0.0
+
     # FIX: Pressure correction — training data is from ~1200m ASL (28.15 inHg avg).
     # Sea-level city pressures (~29.7 inHg) are 12.9 sigma out-of-distribution.
     # Load saved stats and translate into training reference frame.
-    import math as _math
     _pressure = float(pressure)
     try:
         _pm = M.get("pressure_meta") or {}
         _ptm = _pm.get("pressure_train_mean", 28.15)
-        _pts = _pm.get("pressure_train_std",  0.12)
         if _pressure > 29.0 and _ptm < 29.0:
             _sea_mean = 29.92
             _pressure = _ptm + (_pressure - _sea_mean)
@@ -278,19 +387,19 @@ def run_single(temp, pressure, humidity, wind_dir, speed,
         pass
 
     # FIX: Cyclic time features — CosHour has corr=-0.88 with Radiation
-    _cos_hour  = _math.cos(2 * _math.pi * int(hour)  / 24)
-    _sin_hour  = _math.sin(2 * _math.pi * int(hour)  / 24)
-    _cos_month = _math.cos(2 * _math.pi * int(month) / 12)
-    _sin_month = _math.sin(2 * _math.pi * int(month) / 12)
-    _cos_doy   = _math.cos(2 * _math.pi * int(doy)   / 365)
-    _sin_doy   = _math.sin(2 * _math.pi * int(doy)   / 365)
-    _cos_zen   = max(0.0, _math.cos(_math.radians(solar_zenith)))
+    _cos_hour  = math.cos(2 * math.pi * int(hour)  / 24)
+    _sin_hour  = math.sin(2 * math.pi * int(hour)  / 24)
+    _cos_month = math.cos(2 * math.pi * int(month) / 12)
+    _sin_month = math.sin(2 * math.pi * int(month) / 12)
+    _cos_doy   = math.cos(2 * math.pi * int(doy)   / 365)
+    _sin_doy   = math.sin(2 * math.pi * int(doy)   / 365)
+    _cos_zen   = max(0.0, math.cos(math.radians(solar_zenith)))
     _temp_dry  = float(temp) * (100.0 - float(humidity))
 
     row = {
         "Temperature":            float(temp), "Pressure": _pressure,
         "Humidity":               float(humidity), "WindDirection(Degrees)": float(wind_dir),
-        "Speed":                  float(speed), "Hour": int(hour), "Day": int(day),
+        "Speed":                  float(speed), "Hour": int(hour), "Day": safe_day,
         "Month":                  int(month), "DayOfYear": int(doy), "Year": int(year),
         "SolarZenith":            solar_zenith, "SolarAzimuth": solar_azimuth,
         "SolarElevation":         solar_elevation, "SolarAirMassRel": solar_air_mass_rel,
@@ -309,17 +418,9 @@ def run_single(temp, pressure, humidity, wind_dir, speed,
     df[nc] = M["scaler"].transform(df[nc])
     rf_v  = max(float(M["rf"].predict(df)[0]),  0.0)
     xgb_v = max(float(M["xgb"].predict(df)[0]), 0.0)
-    
-    # User-experience fix: Tree models (RF/XGB) act as step-functions, which makes predictions
-    # look artificially completely constant when users drag the map pin by small distances.
-    # We blend a very tiny (2%) fraction of the pure continuous physical cosine calculation
-    # to guarantee the number breathes dynamically without sacrificing accuracy.
-    decl  = math.radians(DECL_DEG[int(month) - 1])
-    lat_r = math.radians(float(lat))
-    ha    = math.radians((float(hour) - 12.0) * 15.0)
-    cos_z = max(0.0, math.sin(lat_r)*math.sin(decl) + math.cos(lat_r)*math.cos(decl)*math.cos(ha))
-    continuous_shift = float(cos_z * 1050.0)
-    
+
+    # Smooth 2% physical clear-sky blend using true solar zenith (handles any latitude/longitude/DST)
+    continuous_shift = float(_cos_zen * 1050.0)
     if continuous_shift > 0 and (rf_v > 0 or xgb_v > 0):
         rf_v  = rf_v * 0.98 + continuous_shift * 0.02
         xgb_v = xgb_v * 0.98 + continuous_shift * 0.02
@@ -354,15 +455,80 @@ def open_meteo_geocode(city: str):
     """Returns dict or None — never raises."""
     try:
         r = requests.get(OPEN_METEO_GEOCODE_URL,
-                         params={"name": city.strip(), "count": 3,
+                         params={"name": city.strip(), "count": 10,
                                  "language": "en", "format": "json"},
                          timeout=8)
-        if not r.ok:
-            return None
-        results = r.json().get("results") or []
-        return results[0] if results else None
+        if r.ok:
+            results = r.json().get("results") or []
+            if results:
+                if SUGGEST_COUNTRY_FILTER:
+                    in_matches = [
+                        res for res in results
+                        if (res.get("country_code") or "").upper() == SUGGEST_COUNTRY_FILTER.upper()
+                    ]
+                    if in_matches:
+                        return in_matches[0]
+                return results[0]
     except Exception:
-        return None
+        pass
+    # Fallback to Nominatim for small Indian towns, villages & PIN codes
+    try:
+        params = {"q": city.strip(), "format": "jsonv2", "limit": 1, "addressdetails": 1}
+        if SUGGEST_COUNTRY_FILTER:
+            params["countrycodes"] = SUGGEST_COUNTRY_FILTER.lower()
+        rn = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={**params, "accept-language": "en"},
+            headers={"User-Agent": "SolarNetPro/6.0"},
+            timeout=5,
+        )
+        if rn.ok and rn.json():
+            item = rn.json()[0]
+            addr = item.get("address") or {}
+            name = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("suburb") or city.strip().title()
+            return {
+                "name": name,
+                "latitude": float(item["lat"]),
+                "longitude": float(item["lon"]),
+                "country_code": (addr.get("country_code") or SUGGEST_COUNTRY_FILTER or "").upper(),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def nominatim_reverse_place(lat: float, lon: float):
+    """Best-effort reverse geocode for small towns/villages/areas (cached, never raises)."""
+    key = (round(float(lat), 3), round(float(lon), 3))
+    cached = REVERSE_GEO_CACHE.get(key)
+    if cached:
+        return cached
+    try:
+        r = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={"lat": float(lat), "lon": float(lon), "format": "jsonv2", "zoom": 14, "addressdetails": 1, "accept-language": "en"},
+            headers={"User-Agent": "SolarNetPro/6.0"},
+            timeout=3.5,
+        )
+        if r.ok:
+            data = r.json() or {}
+            addr = data.get("address") or {}
+            place = (
+                addr.get("village") or addr.get("town") or addr.get("suburb")
+                or addr.get("neighbourhood") or addr.get("city") or addr.get("county")
+                or addr.get("state_district") or ""
+            )
+            state = addr.get("state") or ""
+            cc = (addr.get("country_code") or "").upper()
+            if place:
+                res = {"place": place, "state": state, "country": cc}
+                if len(REVERSE_GEO_CACHE) > 500:
+                    REVERSE_GEO_CACHE.clear()
+                REVERSE_GEO_CACHE[key] = res
+                return res
+    except Exception:
+        pass
+    return None
 
 def open_meteo_forecast_hourly(lat: float, lon: float, forecast_days: int = 2):
     params = {
@@ -516,12 +682,138 @@ def predict_single():
             return jsonify({"error": "Prediction temporarily unavailable"}), 500
 
 
+@app.route("/api/city-suggest", methods=["GET"])
+def city_suggest():
+    """Real-world city, town, village & PIN autocomplete (Open-Meteo + Nominatim + offline DB)."""
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"suggestions": []})
+
+    suggestions = []
+    seen = set()
+
+    def _add(name, admin1, country, lat, lon, source="live"):
+        key = (str(name).strip().lower(), round(float(lat), 2), round(float(lon), 2))
+        if key in seen:
+            return
+        seen.add(key)
+        parts = [p for p in (name, admin1, country) if p]
+        suggestions.append({
+            "name": name,
+            "admin1": admin1 or "",
+            "country": country or "",
+            "label": ", ".join(parts),
+            "lat": round(float(lat), 4),
+            "lon": round(float(lon), 4),
+            "source": source,
+        })
+
+    # 1. Open-Meteo geocoding (fast timeout)
+    if len(q) >= 2:
+        try:
+            r = requests.get(
+                OPEN_METEO_GEOCODE_URL,
+                params={"name": q, "count": 15, "language": "en", "format": "json"},
+                timeout=3.0,
+            )
+            if r.ok:
+                for item in (r.json().get("results") or []):
+                    cc = (item.get("country_code") or "").upper()
+                    if SUGGEST_COUNTRY_FILTER and cc != SUGGEST_COUNTRY_FILTER.upper():
+                        continue
+                    _add(
+                        item.get("name") or q.title(),
+                        item.get("admin1") or "",
+                        cc or item.get("country") or "",
+                        item.get("latitude", DEFAULT_LAT),
+                        item.get("longitude", DEFAULT_LON),
+                        source="live",
+                    )
+        except Exception:
+            pass
+
+    # 2. Nominatim search for small towns, villages, suburbs & PIN codes
+    if len(q) >= 3 and len(suggestions) < 5:
+        try:
+            n_params = {"q": q, "format": "jsonv2", "limit": 6, "addressdetails": 1}
+            if SUGGEST_COUNTRY_FILTER:
+                n_params["countrycodes"] = SUGGEST_COUNTRY_FILTER.lower()
+            rn = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={**n_params, "accept-language": "en"},
+                headers={"User-Agent": "SolarNetPro/6.0"},
+                timeout=3.5,
+            )
+            if rn.ok:
+                for item in (rn.json() or []):
+                    addr = item.get("address") or {}
+                    cc = (addr.get("country_code") or "").upper()
+                    if SUGGEST_COUNTRY_FILTER and cc != SUGGEST_COUNTRY_FILTER.upper():
+                        continue
+                    place_name = (
+                        item.get("name")
+                        or addr.get("village") or addr.get("town") or addr.get("suburb")
+                        or addr.get("city") or q.title()
+                    )
+                    region = addr.get("state_district") or addr.get("state") or ""
+                    _add(place_name, region, cc, item.get("lat", DEFAULT_LAT), item.get("lon", DEFAULT_LON), source="osm")
+        except Exception:
+            pass
+
+    # 3. Supplement / fallback from built-in city database
+    ql = q.lower()
+    for city_key, info in CITY_FALLBACKS.items():
+        cc = (info.get("country") or "").upper()
+        if SUGGEST_COUNTRY_FILTER and cc != SUGGEST_COUNTRY_FILTER.upper():
+            continue
+        if ql in city_key or city_key.startswith(ql):
+            _add(
+                city_key.title(),
+                "",
+                cc,
+                info["lat"],
+                info["lon"],
+                source="local",
+            )
+        if len(suggestions) >= 7:
+            break
+
+    return jsonify({"suggestions": suggestions[:7]})
+
+
+@app.route("/api/reverse-geocode", methods=["GET"])
+def reverse_geocode():
+    """Resolve town/village/area name for any map lat/lon."""
+    lat = _safe_num(request.args.get("lat"), DEFAULT_LAT, -90.0, 90.0)
+    lon = _safe_num(request.args.get("lon"), DEFAULT_LON, -180.0, 180.0)
+    info = nominatim_reverse_place(lat, lon)
+    if info:
+        parts = [p for p in (info["place"], info["state"], info["country"]) if p]
+        return jsonify({
+            "place": info["place"],
+            "state": info["state"],
+            "country": info["country"],
+            "label": ", ".join(parts),
+            "lat": round(lat, 4),
+            "lon": round(lon, 4),
+        })
+    return jsonify({
+        "place": f"{lat:.4f}°, {lon:.4f}°",
+        "state": "",
+        "country": "",
+        "label": f"Coordinates ({lat:.4f}°, {lon:.4f}°)",
+        "lat": round(lat, 4),
+        "lon": round(lon, 4),
+    })
+
+
 @app.route("/api/weather", methods=["GET"])
 def weather():
     """City or Coordinates weather — 3-layer fallback: Live → Offline DB → Synthetic."""
     lat_arg = request.args.get("lat")
     lon_arg = request.args.get("lon")
     city_arg = request.args.get("city")
+    country_arg = request.args.get("country")
     now  = datetime.now()
 
     lat = None
@@ -534,7 +826,17 @@ def weather():
         try:
             lat = round(float(lat_arg), 4)
             lon = round(float(lon_arg), 4)
-            resolved_city = f"Coordinates ({lat}°, {lon}°)"
+            if city_arg and city_arg.strip():
+                resolved_city = city_arg.strip()
+                country = (country_arg or "").strip()
+            else:
+                rev = nominatim_reverse_place(lat, lon)
+                if rev:
+                    resolved_city = rev["place"]
+                    country = rev.get("country") or ""
+                else:
+                    resolved_city = f"Coordinates ({lat}°, {lon}°)"
+                    country = (country_arg or "").strip()
             city = resolved_city
         except (ValueError, TypeError):
             lat, lon = None, None
@@ -598,6 +900,8 @@ def weather():
 
     # Layer 2: Offline DB Data
     if fb:
+        fb_tz = DEFAULT_TZ if fb.get("country") == "IN" else _lon_tz_name(fb["lon"])
+        now_fb = pd.Timestamp.now(tz=fb_tz)
         return jsonify({
             "city": resolved_city, "country": country,
             "description": fb["description"] + " (Estimated)",
@@ -605,36 +909,42 @@ def weather():
             "temperature": fb["temperature"], "pressure": fb["pressure"],
             "humidity": fb["humidity"], "wind_dir": fb["wind_dir"],
             "wind_speed": fb["wind_speed"], "lat": fb["lat"], "lon": fb["lon"],
-            "hour": now.hour, "day": now.day, "month": now.month,
-            "tz_name": DEFAULT_TZ, "estimated": True, "source": "offline-db",
+            "hour": int(now_fb.hour), "day": int(now_fb.day), "month": int(now_fb.month),
+            "tz_name": fb_tz, "estimated": True, "source": "offline-db",
         })
 
-    # Layer 3: Synthetic estimate for unknown city
-    month = now.month
-    wx    = synthetic_weather(DEFAULT_LAT, DEFAULT_LON, month)
+    # Layer 3: Synthetic estimate for unknown city or offline coordinates
+    use_lat = lat if lat is not None else DEFAULT_LAT
+    use_lon = lon if lon is not None else DEFAULT_LON
+    use_tz  = _lon_tz_name(use_lon) if (lat is not None and lon is not None) else DEFAULT_TZ
+    now_loc = pd.Timestamp.now(tz=use_tz)
+    month   = int(now_loc.month)
+    wx      = synthetic_weather(use_lat, use_lon, month)
     return jsonify({
-        "city": city.title(), "country": "",
-        "description": "Estimated (city not in database)",
+        "city": resolved_city if (lat is not None and lon is not None) else city.title(),
+        "country": country,
+        "description": "Estimated (offline physics model)" if (lat is not None and lon is not None) else "Estimated (city not in database)",
         "icon": "01d",
         "temperature": wx["temperature"], "pressure": wx["pressure"],
         "humidity": wx["humidity"], "wind_dir": wx["wind_dir"],
         "wind_speed": wx["wind_speed"],
-        "lat": DEFAULT_LAT, "lon": DEFAULT_LON,
-        "hour": now.hour, "day": now.day, "month": month,
-        "tz_name": DEFAULT_TZ, "estimated": True, "source": "synthetic",
-        "notice": f"'{city}' not found - using estimated data. Try: Tirupati, Hyderabad, Bengaluru, Chennai...",
+        "lat": use_lat, "lon": use_lon,
+        "hour": int(now_loc.hour), "day": int(now_loc.day), "month": month,
+        "tz_name": use_tz, "estimated": True, "source": "synthetic",
+        "notice": None if (lat is not None and lon is not None) else f"'{city}' not found - using estimated data. Try: Tirupati, Hyderabad, Bengaluru, Chennai...",
     })
 
 
 @app.route("/api/hourly-prediction", methods=["POST"])
 def hourly_prediction():
     """24-hour forecast — 5-layer fallback, always returns valid data."""
-    data = request.json or {}
-    lat  = safe_float(data.get("lat"), DEFAULT_LAT)
-    lon  = safe_float(data.get("lon"), DEFAULT_LON)
-    panel_tilt       = safe_float(data.get("panel_tilt",       DEFAULT_PANEL_TILT))
-    panel_azimuth    = safe_float(data.get("panel_azimuth",    DEFAULT_PANEL_AZIMUTH))
-    panel_efficiency = max(0.0, min(1.0, safe_float(data.get("panel_efficiency", DEFAULT_PANEL_EFFICIENCY))))
+    data = request.json if isinstance(request.json, dict) else {}
+    lat  = _safe_num(data.get("lat"), DEFAULT_LAT, -90.0, 90.0)
+    lon  = _safe_num(data.get("lon"), DEFAULT_LON, -180.0, 180.0)
+    default_azimuth  = 180.0 if lat >= 0 else 0.0
+    panel_tilt       = _safe_num(data.get("panel_tilt"), DEFAULT_PANEL_TILT, 0.0, 90.0)
+    panel_azimuth    = _safe_num(data.get("panel_azimuth"), default_azimuth, 0.0, 360.0)
+    panel_efficiency = _safe_num(data.get("panel_efficiency"), DEFAULT_PANEL_EFFICIENCY, 0.05, 0.45)
     cache_key        = (round(float(lat), 3), round(float(lon), 3))
 
     # ── Layer 1: Live Open-Meteo ──────────────────────────────
@@ -659,8 +969,8 @@ def hourly_prediction():
     # ── Layer 3: NASA POWER meteo ─────────────────────────────
     if fc is None:
         try:
-            tz_g = DEFAULT_TZ
-            now_l = pd.Timestamp.now(tz=tz_g).floor("h")
+            tz_g = _lon_tz_name(float(lon))
+            now_l = pd.Timestamp.now(tz=tz_g).floor("D")
             sel   = [now_l + pd.Timedelta(hours=i) for i in range(24)]
             utk   = open_meteo_dt_list_to_utc_keys(sel)
             met   = nasa_power_meteo_for_keys(float(lat), float(lon), utk)
@@ -675,12 +985,12 @@ def hourly_prediction():
 
     # ── Layers 4+5: Dataset + Synthetic ──────────────────────
     if fc is None:
-        month  = int(data.get("month") or datetime.now().month)
+        month  = _safe_num(data.get("month"), datetime.now().month, 1, 12, as_int=True)
         fc     = build_fallback_forecast(float(lat), float(lon), month)
         source = "dataset+synthetic"
 
     # ── Parse timestamps ──────────────────────────────────────
-    tz_name = fc.get("tz_name", DEFAULT_TZ)
+    tz_name = fc.get("tz_name") or _lon_tz_name(float(lon))
     is_syn  = fc.get("_is_synthetic", False)
     try:
         times_ts  = [datetime_from_open_meteo_iso(t, tz_name) for t in fc["times"]]
@@ -692,8 +1002,9 @@ def hourly_prediction():
 
     n = min(24, len(times_ts) - start_idx)
     if n < 4:
-        month  = int(data.get("month") or datetime.now().month)
+        month  = _safe_num(data.get("month"), datetime.now().month, 1, 12, as_int=True)
         fc     = build_fallback_forecast(float(lat), float(lon), month)
+        tz_name = fc.get("tz_name") or _lon_tz_name(float(lon))
         times_ts  = [datetime_from_open_meteo_iso(t, tz_name) for t in fc["times"]]
         start_idx = 0; n = 24; source = "dataset+synthetic"; is_syn = True
 
@@ -755,7 +1066,12 @@ def hourly_prediction():
                 solar_zenith=zenith, solar_azimuth=sol_az,
                 dni=dni, dni_extra=dni_extra, ghi=ghi_s.values, dhi=dhi, model="haydavies",
             )
-            poa_list = [round(max(float(v), 0.0), 1) for v in np.asarray(total["poa_global"], dtype=float)]
+            poa_list = [
+                round(max(float(v), 0.0), 1) if (v is not None and math.isfinite(float(v))) else 0.0
+                for v in np.asarray(total["poa_global"], dtype=float)
+            ]
+            # Enforce zero POA when GHI is zero (nighttime)
+            poa_list = [0.0 if ghi_list[idx] <= 0.0 else poa_list[idx] for idx in range(len(poa_list))]
             if nasa_ghi_list is not None:
                 try:
                     ng_s  = pd.Series([float(v) for v in nasa_ghi_list], index=times_idx)
@@ -766,7 +1082,10 @@ def hourly_prediction():
                         dni=np.asarray(en["dni"], dtype=float), dni_extra=dni_extra,
                         ghi=ng_s.values, dhi=np.asarray(en["dhi"], dtype=float), model="haydavies",
                     )
-                    nasa_poa = [round(max(float(v), 0.0), 1) for v in np.asarray(tn["poa_global"], dtype=float)]
+                    nasa_poa = [
+                        round(max(float(v), 0.0), 1) if (v is not None and math.isfinite(float(v))) else 0.0
+                        for v in np.asarray(tn["poa_global"], dtype=float)
+                    ]
                 except Exception:
                     nasa_poa = nasa_ghi_list
         except Exception as e:
@@ -828,45 +1147,48 @@ def run_system_simulation(data: dict) -> dict:
       - Net Metering grid import/export balances
       - Financial analytics (Bill savings, Payback, 25-yr LCOE & cashflow, ESG carbon offset)
     """
-    panel_count = max(1, min(200, int(float(data.get("panel_count", 10)))))
-    panel_watt = max(100.0, min(1000.0, float(data.get("panel_watt", 400.0))))
-    panel_eff = max(0.05, min(0.30, float(data.get("efficiency", 0.20))))
-    panel_tech = str(data.get("panel_tech", "mono")).lower()
-    is_bifacial = bool(data.get("is_bifacial", False)) or (panel_tech == "bifacial")
-    tracking_mode = str(data.get("tracking_mode", "fixed")).lower()
-    system_loss_pct = max(0.0, min(40.0, float(data.get("system_loss_pct", 14.0))))
+    data = data if isinstance(data, dict) else {}
+    panel_count = _safe_num(data.get("panel_count"), 10, 1, 200, as_int=True)
+    panel_watt = _safe_num(data.get("panel_watt"), 400.0, 100.0, 1000.0)
+    panel_eff = _safe_num(data.get("efficiency"), 0.20, 0.05, 0.35)
+    panel_tech = str(data.get("panel_tech") or "mono").lower()
+    is_bifacial = _safe_bool(data.get("is_bifacial"), False) or (panel_tech == "bifacial")
+    tracking_mode = str(data.get("tracking_mode") or "fixed").lower()
+    system_loss_pct = _safe_num(data.get("system_loss_pct"), 14.0, 0.0, 40.0)
 
     kwp = (panel_count * panel_watt) / 1000.0
-    inverter_ac_kw = float(data.get("inverter_ac_kw", max(1.0, round(kwp / 1.18, 2))))
+    inverter_ac_kw = _safe_num(data.get("inverter_ac_kw"), max(1.0, round(kwp / 1.18, 2)), 0.5, 500.0)
 
-    battery_enabled = bool(data.get("battery_enabled", False))
-    battery_kwh = max(0.0, min(100.0, float(data.get("battery_kwh", 5.0)))) if battery_enabled else 0.0
-    battery_dod = max(0.5, min(1.0, float(data.get("battery_dod", 0.90))))
-    battery_eff = max(0.7, min(0.99, float(data.get("battery_eff", 0.94))))
-    max_charge_kw = max(0.5, min(20.0, float(data.get("max_charge_kw", 3.0))))
-    max_discharge_kw = max(0.5, min(20.0, float(data.get("max_discharge_kw", 3.0))))
+    battery_enabled = _safe_bool(data.get("battery_enabled"), False)
+    battery_kwh = _safe_num(data.get("battery_kwh"), 5.0, 0.0, 100.0) if battery_enabled else 0.0
+    battery_dod = _safe_num(data.get("battery_dod"), 0.90, 0.5, 1.0)
+    battery_eff = _safe_num(data.get("battery_eff"), 0.94, 0.7, 0.99)
+    max_charge_kw = _safe_num(data.get("max_charge_kw"), 3.0, 0.5, 20.0)
+    max_discharge_kw = _safe_num(data.get("max_discharge_kw"), 3.0, 0.5, 20.0)
 
-    load_profile = str(data.get("load_profile", "residential")).lower()
-    daily_load_kwh = max(1.0, min(500.0, float(data.get("daily_load_kwh", 18.0))))
+    load_profile = str(data.get("load_profile") or "residential").lower()
+    daily_load_kwh = _safe_num(data.get("daily_load_kwh"), 18.0, 1.0, 500.0)
 
-    tariff = float(data.get("tariff", data.get("grid_import_tariff", 7.0)))
+    tariff = _safe_num(data.get("tariff", data.get("grid_import_tariff")), 7.0, 0.0, 500.0)
     grid_import_tariff = tariff
-    grid_export_tariff = float(data.get("grid_export_tariff", max(0.0, tariff * 0.55)))
-    cost = float(data.get("system_cost", 150000.0))
-    subsidy_amount = float(data.get("subsidy_amount", 0.0))
+    grid_export_tariff = _safe_num(data.get("grid_export_tariff"), max(0.0, tariff * 0.55), 0.0, 500.0)
+    cost = _safe_num(data.get("system_cost"), 150000.0, 100.0, 1e9)
+    subsidy_amount = _safe_num(data.get("subsidy_amount"), 0.0, 0.0, 1e9)
     net_capex = max(100.0, cost - subsidy_amount)
-    sun_hours = float(data.get("sun_hours", 5.5))
-    currency = str(data.get("currency", "INR")).upper()
+    sun_hours = _safe_num(data.get("sun_hours"), 5.5, 0.0, 24.0)
+    currency = str(data.get("currency") or "INR").upper()
 
     poa_input = data.get("poa_hourly")
-    if not poa_input or len(poa_input) != 24:
-        lat = float(data.get("lat", DEFAULT_LAT))
-        month = int(data.get("month", 6))
+    if not isinstance(poa_input, list) or len(poa_input) != 24:
+        lat = _safe_num(data.get("lat"), DEFAULT_LAT, -90.0, 90.0)
+        month = _safe_num(data.get("month"), 6, 1, 12, as_int=True)
         poa_input = [synthetic_ghi(lat, month, h) for h in range(24)]
         sum_poa = sum(poa_input) / 1000.0
         if sum_poa > 0 and sun_hours > 0:
             scale = sun_hours / sum_poa
             poa_input = [round(v * scale, 1) for v in poa_input]
+    else:
+        poa_input = [_safe_num(v, 0.0, 0.0, 2000.0) for v in poa_input]
 
     profile_weights = {
         "residential": [0.02, 0.02, 0.02, 0.02, 0.025, 0.035, 0.055, 0.07, 0.065, 0.045, 0.035, 0.03, 0.035, 0.03, 0.03, 0.035, 0.045, 0.065, 0.085, 0.09, 0.08, 0.06, 0.04, 0.025],
