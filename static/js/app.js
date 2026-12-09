@@ -1396,51 +1396,313 @@ function renderFI(model) {
   }, 60);
 }
 
-/* ── Export CSV ──────────────────────────────────────────── */
-function exportCSV() {
+/* ── Shared Export / Report Data Snapshot ─────────────────── */
+function csvCell(val) {
+  const s = val == null ? '' : String(val);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function buildExportSnapshot() {
   const d = window.lastForecastData;
   const sim = sysConfig.lastSimResult;
   const times = d?.times || sim?.times || [];
-  if (!times.length) { alert('No forecast or simulation data yet — click Analyze Location first.'); return; }
+  const latStr = el('lat')?.value?.trim() || '';
+  const lonStr = el('lon')?.value?.trim() || '';
+  const rawCity = (el('lb-city')?.textContent || '').replace(/\s*✦\s*Est\./g, '').trim();
+  const mapPlace = (el('map-place-name')?.textContent || '').trim();
+  const typedCity = (el('city-input')?.value || '').trim();
+  const place = (rawCity && rawCity !== '—')
+    ? rawCity
+    : (mapPlace && mapPlace !== 'Selected Location' ? mapPlace : (typedCity || (latStr && lonStr ? `${latStr}, ${lonStr}` : 'Not Selected')));
 
+  const meta = CURRENCY_META[sysConfig.currency] || CURRENCY_META.INR;
   const poa  = d?.poa_ensemble_predictions || d?.ensemble_predictions || sim?.poaList || [];
   const ghi  = d?.ghi_ensemble_predictions || [];
   const rf   = d?.rf_predictions           || [];
   const xgb  = d?.xgb_predictions          || [];
   const nasa = d?.nasa_poa_predictions     || d?.nasa_ghi_predictions || [];
   const wx   = d?.weather_hourly           || [];
+  const dailyPoaKwh = Number(d?.daily_poa_kwh ?? d?.daily_kwh ?? (poa.length ? poa.reduce((a, b) => a + Number(b || 0), 0) / 1000 : 0)).toFixed(2);
+  const peakWm2 = Math.round(d?.peak_value ?? (poa.length ? Math.max(...poa) : 0));
 
-  const headers = ['Time','POA_Wm2','GHI_Wm2','RF_Wm2','XGB_Wm2','NASA_Ref_Wm2','Temp_F','Humidity_%','Wind_mph','WindDir_deg','Pressure_inHg'];
-  if (sim) {
-    headers.push('Solar_Gen_kW','Home_Load_kW','Direct_SelfCons_kW','Battery_Chg_kW','Battery_Dis_kW','Grid_Export_kW','Grid_Import_kW','Battery_SoC_%');
-  }
-
-  const rows = [headers.join(',')];
-  for (let i = 0; i < times.length; i++) {
-    const row = [
-      times[i]??'', poa[i]??'', ghi[i]??'', rf[i]??'', xgb[i]??'', nasa[i]??'',
-      wx[i]?.temp_f??'', wx[i]?.humidity??'', wx[i]?.wind_mph??'',
-      wx[i]?.wind_dir??'', wx[i]?.pressure_in??''
-    ];
-    if (sim) {
-      row.push(
-        sim.solarKw[i]??'', sim.loadKw[i]??'', sim.directKw[i]??'',
-        sim.battChgKw[i]??'', sim.battDisKw[i]??'', sim.gridExportKw[i]??'',
-        sim.gridImportKw[i]??'', sim.battSoc[i]??''
-      );
-    }
-    rows.push(row.join(','));
-  }
-  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
-  a.href = url; a.download = `solarnet_pro_simulation_${new Date().toISOString().slice(0, 10)}.csv`;
-  document.body.appendChild(a); a.click();
-  document.body.removeChild(a); URL.revokeObjectURL(url);
+  return {
+    ready: times.length > 0,
+    generatedAt: new Date().toLocaleString(),
+    dateIso: new Date().toISOString().slice(0, 10),
+    place,
+    lat: latStr || '—',
+    lon: lonStr || '—',
+    tilt: el('panel_tilt')?.value || '16',
+    azimuth: el('panel_azimuth')?.value || '180',
+    weatherSource: d?.weather_source || 'open-meteo',
+    peakWm2,
+    dailyPoaKwh,
+    bestWindow: el('fc-window-val')?.textContent || '—',
+    instantRf: el('val-rf')?.textContent || '—',
+    instantXgb: el('val-xgb')?.textContent || '—',
+    instantEns: el('val-ens')?.textContent || '—',
+    suitScore: el('suit-score')?.textContent || '—',
+    suitLabel: el('suit-label')?.textContent || '—',
+    tempF: el('temperature')?.value || '—',
+    pressure: el('pressure')?.value || '—',
+    humidity: el('humidity')?.value || '—',
+    windSpeed: el('speed')?.value || '—',
+    windDir: el('wind_dir')?.value || '—',
+    currencySym: meta.sym,
+    currencyCode: sysConfig.currency,
+    kwp: sim ? sim.kwp.toFixed(1) : ((sysConfig.panelCount * sysConfig.panelWatt) / 1000).toFixed(1),
+    sim,
+    times, poa, ghi, rf, xgb, nasa, wx,
+  };
 }
 
-/* ── Print / Auto-Refresh Engine (2m, 5m, 10m, Off) ───────── */
-function printReport() { window.print(); }
+function updateExportStatus() {
+  const sub = el('export-status-sub');
+  if (!sub) return;
+  const snap = buildExportSnapshot();
+  if (!snap.ready) {
+    sub.classList.remove('ready');
+    sub.textContent = 'Run a city search or map prediction above to unlock full CSV & PDF reports';
+    return;
+  }
+  sub.classList.add('ready');
+  const genTxt = snap.sim ? `${snap.sim.totSolar.toFixed(1)} kWh/day` : `${snap.dailyPoaKwh} kWh/m² POA`;
+  const savTxt = snap.sim ? ` · Est. ${snap.currencySym}${snap.sim.monthlySaving.toLocaleString()}/mo saved` : '';
+  sub.textContent = `✓ Ready to export: ${snap.place} · ${snap.kwp} kWp · ${genTxt}${savTxt}`;
+}
+
+/* ── Export CSV (Structured Excel-Ready Report) ──────────── */
+function exportCSV() {
+  const snap = buildExportSnapshot();
+  if (!snap.ready) {
+    showStatusNotice('📍 Please search a city or select a location on the map first to export results.', 'warn');
+    el('city-input')?.focus();
+    return;
+  }
+
+  const lines = [];
+  const pushRow = (arr) => lines.push(arr.map(csvCell).join(','));
+
+  pushRow(['SOLARNET PRO — SOLAR RADIATION & ROOFTOP PV TECHNICAL REPORT']);
+  pushRow(['Generated On', snap.generatedAt, 'Weather Data Source', snap.weatherSource]);
+  pushRow(['Location / Site', snap.place, 'Coordinates (Lat, Lon)', `${snap.lat}, ${snap.lon}`]);
+  pushRow(['Panel Orientation', `Tilt ${snap.tilt}° / Azimuth ${snap.azimuth}°`, 'Peak Irradiance', `${snap.peakWm2} W/m²`]);
+  pushRow(['24h Tilted Solar Energy', `${snap.dailyPoaKwh} kWh/m²`, 'Optimal Peak Window', snap.bestWindow]);
+
+  if (snap.instantEns !== '—') {
+    pushRow(['Instant ML Ensemble', `${snap.instantEns} W/m² (RF: ${snap.instantRf} / XGB: ${snap.instantXgb})`, 'Site Suitability', `${snap.suitScore}/100 (${snap.suitLabel})`]);
+  }
+
+  if (snap.sim) {
+    const s = snap.sim;
+    const co2Tons = (s.totSolar * 365 * 0.82 / 1000).toFixed(1);
+    pushRow([]);
+    pushRow(['ROOFTOP PV SYSTEM & FINANCIAL SUMMARY']);
+    pushRow(['System Capacity', `${s.kwp.toFixed(1)} kWp (${sysConfig.panelCount} x ${sysConfig.panelWatt}W)`, 'Inverter AC / Losses', `${s.inverterKw} kW AC / ${sysConfig.systemLoss}% BOS`]);
+    pushRow(['Battery Storage (ESS)', `${sysConfig.batteryKwh} kWh`, 'Roof Area / Weight', `${s.areaM2} m² / ${s.weightKg} kg`]);
+    pushRow(['Daily Solar Generation', `${s.totSolar.toFixed(1)} kWh/day`, 'Monthly Generation', `${Math.round(s.totSolar * 30.4)} kWh/mo`]);
+    pushRow(['Daily Home Demand', `${s.totLoad.toFixed(1)} kWh/day`, 'Solar Self-Sufficiency', `${s.selfSuffPct}%`]);
+    pushRow(['Grid Export / Import', `+${s.totExp.toFixed(1)} / -${s.totImp.toFixed(1)} kWh/day`, 'Estimated Monthly Savings', `${snap.currencySym}${s.monthlySaving.toLocaleString()}`]);
+    pushRow(['Simple Payback Period', `${s.paybackYears} years`, 'Annual ROI / LCOE', `${s.roiPct}%/yr · ${snap.currencySym}${s.lcoe.toFixed(2)}/kWh`]);
+    pushRow(['Annual CO2 Avoided', `${co2Tons} tons/year`, 'Electricity Tariff', `${snap.currencySym}${sysConfig.importTariff}/kWh`]);
+  }
+
+  lines.push('');
+  pushRow(['24-HOUR FORECAST & ENERGY BALANCE SCHEDULE']);
+  const headers = [
+    'Hour', 'Tilted Panel POA (W/m²)', 'Horizontal GHI (W/m²)', 'Random Forest (W/m²)',
+    'XGBoost (W/m²)', 'NASA Reference (W/m²)', 'Temp (°F)', 'Humidity (%)',
+    'Wind Speed (mph)', 'Wind Dir (°)', 'Pressure (inHg)'
+  ];
+  if (snap.sim) {
+    headers.push(
+      'Solar Output (kW AC)', 'Home Demand (kW)', 'Direct Self-Use (kW)',
+      'Battery Charge (kW)', 'Battery Discharge (kW)', 'Grid Export (kW)',
+      'Grid Import (kW)', 'Battery SoC (%)'
+    );
+  }
+  pushRow(headers);
+
+  let sumPoaKwh = 0, sumGhiKwh = 0;
+  for (let i = 0; i < snap.times.length; i++) {
+    sumPoaKwh += Number(snap.poa[i] || 0) / 1000;
+    sumGhiKwh += Number(snap.ghi[i] || 0) / 1000;
+    const row = [
+      snap.times[i] ?? '', snap.poa[i] ?? '', snap.ghi[i] ?? '', snap.rf[i] ?? '',
+      snap.xgb[i] ?? '', snap.nasa[i] ?? '', snap.wx[i]?.temp_f ?? '',
+      snap.wx[i]?.humidity ?? '', snap.wx[i]?.wind_mph ?? '',
+      snap.wx[i]?.wind_dir ?? '', snap.wx[i]?.pressure_in ?? ''
+    ];
+    if (snap.sim) {
+      const s = snap.sim;
+      row.push(
+        s.solarKw[i] ?? '', s.loadKw[i] ?? '', s.directKw[i] ?? '',
+        s.battChgKw[i] ?? '', s.battDisKw[i] ?? '', s.gridExportKw[i] ?? '',
+        s.gridImportKw[i] ?? '', s.battSoc[i] ?? ''
+      );
+    }
+    pushRow(row);
+  }
+
+  const totalRow = [
+    'DAILY TOTALS / PEAK', `${sumPoaKwh.toFixed(2)} kWh/m²`, `${sumGhiKwh.toFixed(2)} kWh/m²`,
+    `Peak ${snap.peakWm2} W/m²`, '', '', '', '', '', '', ''
+  ];
+  if (snap.sim) {
+    const s = snap.sim;
+    totalRow.push(
+      `${s.totSolar.toFixed(2)} kWh`, `${s.totLoad.toFixed(2)} kWh`,
+      `${(s.solarKw.reduce((a, b, idx) => a + Number(s.directKw[idx] || 0), 0)).toFixed(2)} kWh`,
+      `${(s.battChgKw.reduce((a, b) => a + Number(b || 0), 0)).toFixed(2)} kWh`,
+      `${(s.battDisKw.reduce((a, b) => a + Number(b || 0), 0)).toFixed(2)} kWh`,
+      `${s.totExp.toFixed(2)} kWh`, `${s.totImp.toFixed(2)} kWh`, '—'
+    );
+  }
+  pushRow(totalRow);
+
+  const safeSlug = snap.place.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'Location';
+  const filename = `SolarNet_Pro_${safeSlug}_${snap.dateIso}.csv`;
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  document.body.removeChild(a); URL.revokeObjectURL(url);
+  showStatusNotice(`📥 Exported CSV report: ${filename}`, 'success');
+}
+
+/* ── Technical Report Preview & Print / PDF ──────────────── */
+function printReport() {
+  const snap = buildExportSnapshot();
+  if (!snap.ready) {
+    showStatusNotice('📍 Please search a city or select a location on the map first to generate the Technical Report.', 'warn');
+    el('city-input')?.focus();
+    return;
+  }
+
+  const body = el('report-sheet-body');
+  const modal = el('report-modal');
+  if (!body || !modal) { window.print(); return; }
+
+  const s = snap.sim;
+  const co2Tons = s ? (s.totSolar * 365 * 0.82 / 1000).toFixed(1) : '—';
+  const monthlyGen = s ? Math.round(s.totSolar * 30.4).toLocaleString() : '—';
+
+  const tableRows = snap.times.map((t, i) => {
+    const poaVal = Number(snap.poa[i] || 0);
+    const isPeak = poaVal >= snap.peakWm2 * 0.85 && snap.peakWm2 > 0;
+    const tempTxt = snap.wx[i]?.temp_f != null ? `${snap.wx[i].temp_f}°F` : '—';
+    const humTxt  = snap.wx[i]?.humidity != null ? `${snap.wx[i].humidity}%` : '—';
+    const simCols = s ? `
+      <td>${Number(s.solarKw[i] ?? 0).toFixed(2)}</td>
+      <td>${Number(s.loadKw[i] ?? 0).toFixed(2)}</td>
+      <td>${Number(s.gridExportKw[i] ?? 0).toFixed(2)}</td>
+      <td>${Number(s.gridImportKw[i] ?? 0).toFixed(2)}</td>
+      <td>${s.battSoc[i] ?? 0}%</td>` : '';
+    return `<tr class="${isPeak ? 'rs-peak-row' : ''}">
+      <td>${escapeHtml(t)}</td>
+      <td>${Math.round(poaVal)}</td>
+      <td>${Math.round(Number(snap.ghi[i] || 0))}</td>
+      <td>${tempTxt}</td>
+      <td>${humTxt}</td>
+      ${simCols}
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="rs-header">
+      <div>
+        <div class="rs-brand">Solar<span>Net</span> Pro — Technical PV Report</div>
+        <div class="rs-subtitle">Site Assessment, AI Irradiance Forecast &amp; Rooftop Sizing Proposal</div>
+      </div>
+      <div class="rs-meta">
+        <div><strong>Site:</strong> ${escapeHtml(snap.place)}</div>
+        <div><strong>Coordinates:</strong> ${escapeHtml(snap.lat)}°, ${escapeHtml(snap.lon)}°</div>
+        <div><strong>Generated:</strong> ${escapeHtml(snap.generatedAt)}</div>
+        <div><strong>Source:</strong> ${escapeHtml(snap.weatherSource)}</div>
+      </div>
+    </div>
+
+    <div class="rs-kpi-grid">
+      <div class="rs-kpi"><div class="rs-kpi-lbl">System Capacity</div><div class="rs-kpi-val gold">${snap.kwp} kWp</div></div>
+      <div class="rs-kpi"><div class="rs-kpi-lbl">Peak Irradiance</div><div class="rs-kpi-val">${snap.peakWm2} W/m²</div></div>
+      <div class="rs-kpi"><div class="rs-kpi-lbl">Daily Generation</div><div class="rs-kpi-val cyan">${s ? s.totSolar.toFixed(1) + ' kWh' : snap.dailyPoaKwh + ' kWh/m²'}</div></div>
+      <div class="rs-kpi"><div class="rs-kpi-lbl">Monthly Savings</div><div class="rs-kpi-val green">${s ? snap.currencySym + s.monthlySaving.toLocaleString() : '—'}</div></div>
+      <div class="rs-kpi"><div class="rs-kpi-lbl">Payback Period</div><div class="rs-kpi-val">${s ? (s.paybackYears >= 99 ? 'N/A' : s.paybackYears + ' yrs') : '—'}</div></div>
+      <div class="rs-kpi"><div class="rs-kpi-lbl">Annual CO₂ Offset</div><div class="rs-kpi-val green">${co2Tons !== '—' ? co2Tons + ' tons' : '—'}</div></div>
+    </div>
+
+    <div class="rs-two-col">
+      <div class="rs-box">
+        <div class="rs-box-title">Meteorology &amp; AI Irradiance Summary</div>
+        <div class="rs-kv"><span>Panel Orientation</span><strong>Tilt ${escapeHtml(snap.tilt)}° · Azimuth ${escapeHtml(snap.azimuth)}°</strong></div>
+        <div class="rs-kv"><span>Daily Tilted POA Energy</span><strong>${snap.dailyPoaKwh} kWh/m²</strong></div>
+        <div class="rs-kv"><span>Optimal Peak Window</span><strong>${escapeHtml(snap.bestWindow)}</strong></div>
+        <div class="rs-kv"><span>Instant ML Ensemble</span><strong>${snap.instantEns !== '—' ? escapeHtml(snap.instantEns) + ' W/m² (Suitability: ' + escapeHtml(snap.suitScore) + '/100)' : 'Click Predict for live reading'}</strong></div>
+        <div class="rs-kv"><span>Weather Snapshot</span><strong>${escapeHtml(snap.tempF)}°F · ${escapeHtml(snap.humidity)}% RH · ${escapeHtml(snap.windSpeed)} mph</strong></div>
+      </div>
+
+      <div class="rs-box">
+        <div class="rs-box-title">Rooftop Array &amp; Financial ROI</div>
+        <div class="rs-kv"><span>Module Configuration</span><strong>${sysConfig.panelCount} × ${sysConfig.panelWatt}W (${sysConfig.systemLoss}% BOS loss)</strong></div>
+        <div class="rs-kv"><span>Inverter AC / Battery ESS</span><strong>${s ? s.inverterKw + ' kW AC' : '—'} · ${sysConfig.batteryKwh} kWh ESS</strong></div>
+        <div class="rs-kv"><span>Roof Footprint / Dead Load</span><strong>${s ? s.areaM2 + ' m² · ' + s.weightKg + ' kg' : '—'}</strong></div>
+        <div class="rs-kv"><span>Monthly Output / Coverage</span><strong>${monthlyGen} kWh/mo · ${s ? s.selfSuffPct + '% self-use' : '—'}</strong></div>
+        <div class="rs-kv"><span>Net Cost / Annual ROI / LCOE</span><strong>${snap.currencySym}${Math.round(sysConfig.systemCost).toLocaleString()} · ${s ? s.roiPct + '%/yr · ' + snap.currencySym + s.lcoe.toFixed(2) + '/kWh' : '—'}</strong></div>
+      </div>
+    </div>
+
+    <div class="rs-table-title">24-Hour Solar Production &amp; Energy Balance Schedule</div>
+    <div class="rs-table-wrap">
+      <table class="rs-table">
+        <thead>
+          <tr>
+            <th>Hour</th>
+            <th>POA (W/m²)</th>
+            <th>GHI (W/m²)</th>
+            <th>Temp</th>
+            <th>Humidity</th>
+            ${s ? '<th>Solar (kW)</th><th>Load (kW)</th><th>Export (kW)</th><th>Import (kW)</th><th>Batt SoC</th>' : ''}
+          </tr>
+        </thead>
+        <tbody>
+          ${tableRows}
+          <tr class="rs-total-row">
+            <td>DAILY SUMMARY</td>
+            <td>${snap.dailyPoaKwh} kWh/m²</td>
+            <td>Peak ${snap.peakWm2}</td>
+            <td>—</td>
+            <td>—</td>
+            ${s ? `<td>${s.totSolar.toFixed(1)} kWh</td><td>${s.totLoad.toFixed(1)} kWh</td><td>${s.totExp.toFixed(1)} kWh</td><td>${s.totImp.toFixed(1)} kWh</td><td>—</td>` : ''}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="rs-foot-note">SolarNet Pro · Random Forest + XGBoost + pvlib Solar Geometry Engine · Highlights denote peak solar generation hours</div>
+  `;
+
+  modal.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeReportModal() {
+  const modal = el('report-modal');
+  if (modal) modal.classList.add('hidden');
+  document.body.style.overflow = '';
+  document.body.classList.remove('printing-report');
+}
+
+function triggerSystemPrint() {
+  document.body.classList.add('printing-report');
+  window.print();
+  setTimeout(() => document.body.classList.remove('printing-report'), 1200);
+}
+
+window.addEventListener('afterprint', () => {
+  document.body.classList.remove('printing-report');
+});
+
+/* ── Auto-Refresh Engine (2m, 5m, 10m, Off) ───────────────── */
 
 let autoRefreshTimer       = null;
 let autoRefreshCountdown   = 300; // 300s = 5 min default
@@ -1790,6 +2052,7 @@ function renderSimulationUI(sim, poaSunHours) {
 
   sysConfig.lastSimResult = sim;
   renderSimpleUsageChart(sim.times, sim.solarKw, sim.loadKw, sim.battSoc, sysConfig.batteryKwh > 0);
+  updateExportStatus();
 }
 
 function initDefaultUsageChart() {
@@ -1822,6 +2085,7 @@ function renderStaticSpecsOnly() {
       `<strong style="color:#F8FAFC">Select a city above</strong> or click on the map below to calculate location-specific daily &amp; monthly solar generation for your <span style="color:#FBBF24;font-weight:700">${kwp.toFixed(1)} kWp</span> array.`;
   }
   initDefaultUsageChart();
+  updateExportStatus();
 }
 
 function updateSimpleUsageSimulation() {
@@ -2065,7 +2329,10 @@ document.addEventListener('click', (e) => {
   }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMobileNav();
+  if (e.key === 'Escape') {
+    closeMobileNav();
+    closeReportModal();
+  }
 });
 
 /* ── Atmospheric Theme Toggle ──────────────────────────────── */

@@ -17,7 +17,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/css/style.css?v=50"/>
+  <link rel="stylesheet" href="/static/css/style.css?v=51"/>
   <style>
     .leaflet-control-attribution{display:none}
     #location-map{background:#e5e3df}
@@ -846,14 +846,21 @@
   </div>
 
   <!-- ══════════════════════ EXPORT ══════════════════════ -->
-  <div class="export-row">
+  <div class="export-row" id="export-section">
     <div class="exp-left">
-      <span class="exp-icon">📄</span>
-      <span class="exp-label">Export Results &amp; Data</span>
+      <div class="exp-icon-badge">📊</div>
+      <div class="exp-info">
+        <div class="exp-label">Export Results &amp; Engineering Report</div>
+        <div class="exp-sub" id="export-status-sub">Run a city search or map prediction above to unlock full CSV &amp; PDF reports</div>
+      </div>
     </div>
     <div class="exp-btns">
-      <button class="btn-outline" onclick="exportCSV()">📥 Download CSV</button>
-      <button class="btn-outline" onclick="printReport()">🖨️ Print Technical Summary</button>
+      <button type="button" class="btn-export-csv" onclick="exportCSV()">
+        <span>📥</span><span>Download Excel / CSV</span>
+      </button>
+      <button type="button" class="btn-export-pdf" onclick="printReport()">
+        <span>📄</span><span>View &amp; Save PDF Report</span>
+      </button>
     </div>
   </div>
 
@@ -919,6 +926,28 @@
   </footer>
 
 </div>
-<script src="/static/js/app.js?v=40"></script>
+
+<!-- ═══════════════ TECHNICAL REPORT PREVIEW MODAL ═══════════════ -->
+<div class="report-modal hidden" id="report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title">
+  <div class="report-modal-backdrop" onclick="closeReportModal()"></div>
+  <div class="report-modal-shell">
+    <div class="report-modal-toolbar">
+      <div class="rmt-left">
+        <span class="rmt-badge">☀️ ENGINEERING REPORT</span>
+        <span class="rmt-title" id="report-modal-title">SolarNet Pro Technical Summary</span>
+      </div>
+      <div class="rmt-actions">
+        <button type="button" class="rmt-btn rmt-btn-csv" onclick="exportCSV()">📥 Download CSV</button>
+        <button type="button" class="rmt-btn rmt-btn-print" onclick="triggerSystemPrint()">🖨️ Print / Save PDF</button>
+        <button type="button" class="rmt-btn rmt-btn-close" onclick="closeReportModal()" aria-label="Close report">✕ Close</button>
+      </div>
+    </div>
+    <div class="report-modal-scroll">
+      <div class="report-sheet" id="report-sheet-body"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/js/app.js?v=41"></script>
 </body>
 </html>
