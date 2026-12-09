@@ -17,7 +17,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/css/style.css?v=45"/>
+  <link rel="stylesheet" href="/static/css/style.css?v=46"/>
   <style>
     .leaflet-control-attribution{display:none}
     #location-map{background:#e5e3df}
@@ -29,61 +29,8 @@
     #location-map.map-mode-dark .leaflet-tile{filter:invert(100%) hue-rotate(180deg) sepia(5%) brightness(92%) contrast(1.12)!important}
     .leaflet-popup-content-wrapper{background:rgba(15,23,42,.97);color:#e2e8f8;border:1px solid rgba(251,191,36,.35);border-radius:12px;font-family:'Inter',sans-serif;font-size:.82rem;box-shadow:0 12px 30px rgba(0,0,0,.45)}
     .leaflet-popup-tip{background:rgba(15,23,42,.97)}
-    
-    /* Simple 2-column cards for Panel Setup & Usage */
-    .simple-setup-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 20px;
-    }
-    @media (max-width: 860px) {
-      .simple-setup-grid { grid-template-columns: 1fr; gap: 14px; }
-    }
-    .stat-pill-row {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-      gap: 12px;
-      margin-top: 16px;
-    }
     @media (max-width: 640px) {
-      .stat-pill-row {
-        grid-template-columns: repeat(3, 1fr) !important;
-        gap: 6px !important;
-      }
-    }
-    .stat-pill {
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 10px;
-      padding: 12px;
-      text-align: center;
-    }
-    @media (max-width: 640px) {
-      .stat-pill {
-        padding: 8px 4px !important;
-        border-radius: 8px !important;
-      }
-      .stat-pill-lbl {
-        font-size: 0.54rem !important;
-        margin-bottom: 2px !important;
-      }
-      .stat-pill-val {
-        font-size: 0.95rem !important;
-      }
-    }
-    .stat-pill-lbl {
-      font-family: 'Space Mono', monospace;
-      font-size: 0.65rem;
-      color: #94A3B8;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      margin-bottom: 4px;
-    }
-    .stat-pill-val {
-      font-family: 'Space Mono', monospace;
-      font-size: 1.25rem;
-      font-weight: 800;
-      color: #F8FAFC;
+      .leaflet-popup-content-wrapper{max-width:240px;font-size:.76rem}
     }
   </style>
 </head>
@@ -176,7 +123,7 @@
       <button class="theme-toggle-btn" id="theme-toggle-btn" onclick="toggleTheme()" title="Toggle Atmospheric Lighting">
         ☀️
       </button>
-      <button class="mobile-nav-toggle" id="mobile-nav-toggle" aria-label="Toggle navigation menu" onclick="toggleMobileNav()">
+      <button class="mobile-nav-toggle" id="mobile-nav-toggle" aria-label="Toggle navigation menu" aria-expanded="false" onclick="toggleMobileNav()">
         <span class="mnt-bar"></span>
         <span class="mnt-bar"></span>
         <span class="mnt-bar"></span>
@@ -263,7 +210,7 @@
         <div class="cb-input-container" id="city-input-wrap">
           <span class="cb-pin">📍</span>
           <input class="cb-input-box" type="text" id="city-input" onclick="this.select()"
-                 placeholder="Enter a city (e.g., Tirupati, Bengaluru, Hyderabad)" value=""
+                 placeholder="Enter city, town or PIN (e.g. Tirupati, Hyderabad)" value=""
                  inputmode="search" autocomplete="off"
                  aria-autocomplete="list" aria-controls="city-suggestions" aria-expanded="false"/>
         </div>
@@ -824,7 +771,7 @@
       <div class="card-tag cyan-tag">POWER PROFILE</div>
       <div class="card-ttl">24-Hour Solar Production vs. Home Consumption</div>
     </div>
-    <div class="chart-box" style="height:300px">
+    <div class="chart-box chart-box-tall">
       <canvas id="usage-balance-chart"></canvas>
     </div>
     <div class="chart-footer">
@@ -972,6 +919,6 @@
   </footer>
 
 </div>
-<script src="/static/js/app.js?v=39"></script>
+<script src="/static/js/app.js?v=40"></script>
 </body>
 </html>

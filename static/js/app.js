@@ -1281,6 +1281,8 @@ function buildChart(labels, poa, ghi, nasa) {
     tension: 0.35, fill: false, pointStyle: 'circle', order: 3
   });
 
+  const isMob = window.innerWidth <= 640;
+
   locChart = new Chart(ctx.getContext('2d'), {
     type: 'line',
     data: { labels, datasets },
@@ -1292,10 +1294,10 @@ function buildChart(labels, poa, ghi, nasa) {
           display: true,
           labels: {
             color: '#94A3B8',
-            font: { family: 'Space Mono', size: 10 },
+            font: { family: 'Space Mono', size: isMob ? 9 : 10 },
             usePointStyle: true,
             pointStyle: 'line',
-            boxWidth: 20, boxHeight: 2, padding: 16
+            boxWidth: isMob ? 14 : 20, boxHeight: 2, padding: isMob ? 10 : 16
           }
         },
         tooltip: {
@@ -1312,12 +1314,12 @@ function buildChart(labels, poa, ghi, nasa) {
       },
       scales: {
         x: {
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, maxRotation: 45, autoSkip: true, maxTicksLimit: 8 },
+          ticks: { color: '#64748B', font: { family: 'Space Mono', size: isMob ? 8 : 9 }, maxRotation: isMob ? 40 : 45, autoSkip: true, maxTicksLimit: isMob ? 6 : 8 },
           grid:  { color: 'rgba(255,255,255,0.04)' }
         },
         y: {
           beginAtZero: true,
-          ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 } },
+          ticks: { color: '#64748B', font: { family: 'Space Mono', size: isMob ? 8 : 9 } },
           grid:  { color: 'rgba(255,255,255,0.05)' }
         }
       }
@@ -1950,15 +1952,17 @@ function renderSimpleUsageChart(labels, solarGen, homeLoad, battSoc = [], showBa
     });
   }
 
+  const isMob = window.innerWidth <= 640;
+
   const scales = {
     x: {
-      ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 }, autoSkip: true, maxTicksLimit: 8 },
+      ticks: { color: '#64748B', font: { family: 'Space Mono', size: isMob ? 8 : 9 }, autoSkip: true, maxTicksLimit: isMob ? 6 : 8 },
       grid:  { color: 'rgba(255,255,255,0.04)' }
     },
     y: {
       beginAtZero: true,
-      title: { display: true, text: 'Power (kW)', color: '#94A3B8', font: { family: 'Space Mono', size: 9 } },
-      ticks: { color: '#64748B', font: { family: 'Space Mono', size: 9 } },
+      title: { display: true, text: 'Power (kW)', color: '#94A3B8', font: { family: 'Space Mono', size: isMob ? 8 : 9 } },
+      ticks: { color: '#64748B', font: { family: 'Space Mono', size: isMob ? 8 : 9 } },
       grid:  { color: 'rgba(255,255,255,0.05)' }
     }
   };
@@ -1968,8 +1972,8 @@ function renderSimpleUsageChart(labels, solarGen, homeLoad, battSoc = [], showBa
       beginAtZero: true,
       max: 100,
       position: 'right',
-      title: { display: true, text: 'Battery SoC %', color: '#A78BFA', font: { family: 'Space Mono', size: 9 } },
-      ticks: { color: '#A78BFA', font: { family: 'Space Mono', size: 9 } },
+      title: { display: true, text: 'Battery SoC %', color: '#A78BFA', font: { family: 'Space Mono', size: isMob ? 8 : 9 } },
+      ticks: { color: '#A78BFA', font: { family: 'Space Mono', size: isMob ? 8 : 9 } },
       grid:  { drawOnChartArea: false }
     };
   }
@@ -1984,7 +1988,7 @@ function renderSimpleUsageChart(labels, solarGen, homeLoad, battSoc = [], showBa
       plugins: {
         legend: {
           display: true,
-          labels: { color: '#94A3B8', font: { family: 'Space Mono', size: 10 } }
+          labels: { color: '#94A3B8', font: { family: 'Space Mono', size: isMob ? 9 : 10 }, boxWidth: isMob ? 12 : 18, padding: isMob ? 8 : 14 }
         },
         tooltip: {
           backgroundColor: '#0C1322',
@@ -2035,7 +2039,10 @@ function toggleMobileNav() {
   const hdr = document.querySelector('header');
   if (!nav) return;
   const isOpen = nav.classList.toggle('nav-open');
-  if (btn) btn.classList.toggle('active', isOpen);
+  if (btn) {
+    btn.classList.toggle('active', isOpen);
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
   if (hdr) hdr.classList.toggle('menu-active', isOpen);
 }
 
@@ -2044,7 +2051,10 @@ function closeMobileNav() {
   const btn = el('mobile-nav-toggle');
   const hdr = document.querySelector('header');
   if (nav) nav.classList.remove('nav-open');
-  if (btn) btn.classList.remove('active');
+  if (btn) {
+    btn.classList.remove('active');
+    btn.setAttribute('aria-expanded', 'false');
+  }
   if (hdr) hdr.classList.remove('menu-active');
 }
 
