@@ -2856,14 +2856,14 @@ footer {
   .exp-btns { flex-direction: column; width: 100%; gap: 8px; }
   .exp-btns .btn-outline { width: 100%; min-height: 46px; justify-content: center; font-size: 0.80rem; }
 
-  footer { padding: 28px 12px 24px; margin-top: 36px; gap: 12px; }
-  .ft-logo { font-size: 1.3rem; }
-  .ft-desc { font-size: 0.72rem; line-height: 1.5; }
-  .ft-pills-wrap { gap: 6px; }
-  .ft-tech-pill { padding: 4px 10px; font-size: 0.64rem; }
+  footer { padding: 20px 10px 18px; margin-top: 26px; gap: 10px; }
+  .ft-sun-icon { font-size: 1.05rem; }
+  .ft-brand-name { font-size: 1.15rem; }
+  .ft-desc { font-size: 0.66rem; line-height: 1.45; max-width: 340px; }
+  .ft-pills-wrap { display: none; }
   .ft-links { gap: 6px; }
-  .ft-link-btn { padding: 7px 12px; font-size: 0.70rem; min-height: 38px; }
-  .ft-college { font-size: 0.64rem; }
+  .ft-link-btn { padding: 5px 10px; font-size: 0.64rem; min-height: 30px; }
+  .ft-college { font-size: 0.58rem; margin-top: 2px; }
 }
 
 /* ── Small Mobile Screens (<= 400px) ── */
