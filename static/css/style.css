@@ -2622,29 +2622,44 @@ footer {
     margin-bottom: 14px;
   }
 
-  /* Hero Stats: 2x2 Clean Grid */
+  /* Hero Stats: 4 Columns Side-by-Side Pill Strip (Matching Laptop) */
   .hero-stats-panel {
     display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    gap: 8px !important;
-    padding: 10px !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 0 !important;
+    padding: 8px 4px !important;
     width: 100% !important;
     max-width: 100% !important;
-    border-radius: 14px !important;
+    border-radius: 16px !important;
   }
   .hsp-item {
-    gap: 9px !important;
-    padding: 9px 10px !important;
-    background: rgba(255, 255, 255, 0.03) !important;
-    border: 1px solid rgba(255, 255, 255, 0.06) !important;
-    border-radius: 10px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    gap: 4px !important;
+    padding: 4px 3px !important;
+    background: transparent !important;
+    border: none !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.10) !important;
+    border-radius: 0 !important;
     width: 100% !important;
   }
+  .hsp-item:last-child { border-right: none !important; }
   .hsp-sep { display: none !important; }
-  .hsp-icon { width: 34px !important; height: 34px !important; border-radius: 9px !important; }
-  .hsp-icon svg { width: 17px !important; height: 17px !important; }
-  .hsp-val { font-size: 1.24rem !important; }
-  .hsp-lbl { font-size: 0.56rem !important; letter-spacing: 0.3px !important; margin-top: 2px !important; }
+  .hsp-icon { width: 26px !important; height: 26px !important; border-radius: 8px !important; }
+  .hsp-icon svg { width: 14px !important; height: 14px !important; }
+  .hsp-info { min-width: 0 !important; width: 100% !important; text-align: center !important; }
+  .hsp-val { font-size: 1.05rem !important; line-height: 1.05 !important; }
+  .hsp-lbl {
+    font-size: 0.46rem !important;
+    letter-spacing: 0.2px !important;
+    line-height: 1.15 !important;
+    margin-top: 2px !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+  }
 
   /* Live Weather Bar & Suggestions */
   .city-bar-wrap { padding: 14px; gap: 12px; margin-top: 16px; margin-bottom: 16px; border-radius: 14px; }
@@ -2856,31 +2871,33 @@ footer {
   .ar-trigger-btn { width: 16px; height: 16px; }
   .ar-trigger-btn svg { width: 9px; height: 9px; }
   .hero-title { font-size: 1.55rem !important; }
-  .hsp-val { font-size: 1.15rem !important; }
-  .hsp-lbl { font-size: 0.52rem !important; }
+  .hsp-val { font-size: 0.98rem !important; }
+  .hsp-lbl { font-size: 0.44rem !important; }
   .res-item { flex-wrap: wrap; }
   .res-val { font-size: 1.4rem; }
   .imp-lbl { width: 88px; }
   .map-layer-btn { font-size: 0.66rem; padding: 7px 2px; }
 }
 
-/* ── Ultra-Compact Screens (<= 360px: Fold / SE 320px) ── */
+/* ── Ultra-Compact Screens (<= 360px: Keep 4-Col Bar & 2-Col Form Side-by-Side) ── */
 @media (max-width: 360px) {
   .page { padding: 0 8px max(40px, calc(env(safe-area-inset-bottom, 0px) + 24px)); }
-  .hero-stats-panel,
   .form-grid,
   .pv-mini-grid,
   .loc-inputs-grid,
-  .forecast-metrics-strip,
-  .mlr-stats,
   .suit-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+  .field label { font-size: 0.54rem; letter-spacing: 0.3px; }
+  .field input, .field select { padding: 9px 8px; }
+  .forecast-metrics-strip,
+  .mlr-stats {
     grid-template-columns: 1fr !important;
     gap: 8px !important;
   }
   .fms-window,
-  .mlr-pill:nth-child(3),
-  .pv-mini-grid > .field:nth-child(3),
-  .stat-pill:nth-child(3) {
+  .mlr-pill:nth-child(3) {
     grid-column: auto !important;
   }
   .coord-inputs-box { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
