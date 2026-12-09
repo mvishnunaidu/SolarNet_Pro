@@ -1343,12 +1343,6 @@ async function loadMetrics() {
     const rf  = d.metrics.random_forest || {};
     const xgb = d.metrics.xgboost       || {};
     const ens = d.metrics.ensemble      || {};
-    if (el('rf-mae')) el('rf-mae').textContent   = rf.mae   ?? '—';
-    if (el('rf-rmse')) el('rf-rmse').textContent  = rf.rmse  ?? '—';
-    if (el('rf-r2')) el('rf-r2').textContent    = rf.r2  != null ? (rf.r2  * 100).toFixed(1) + '%' : '—';
-    if (el('xgb-mae')) el('xgb-mae').textContent  = xgb.mae  ?? '—';
-    if (el('xgb-rmse')) el('xgb-rmse').textContent = xgb.rmse ?? '—';
-    if (el('xgb-r2')) el('xgb-r2').textContent   = xgb.r2 != null ? (xgb.r2 * 100).toFixed(1) + '%' : '—';
 
     if (el('tbl-rf-r2'))   el('tbl-rf-r2').textContent   = rf.r2   != null ? rf.r2.toFixed(3) : '0.953';
     if (el('tbl-rf-rmse')) el('tbl-rf-rmse').textContent = rf.rmse != null ? Number(rf.rmse).toFixed(1) : '63.5';
@@ -1375,9 +1369,7 @@ async function loadMetrics() {
 
 function switchTab(m) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.tab-panel').forEach(t => t.classList.remove('active'));
   el('tab-' + m)?.classList.add('active');
-  el('panel-' + m)?.classList.add('active');
   if (el('fi-title')) el('fi-title').textContent = `Feature Importance — ${m === 'rf' ? 'Random Forest' : 'XGBoost'}`;
   renderFI(m);
 }
@@ -1544,19 +1536,6 @@ async function triggerImmediateRefresh(isAuto = false) {
     if (btn) {
       setTimeout(() => { btn.style.transform = ''; }, 300);
     }
-  }
-}
-
-// Backwards compatibility alias
-function toggleAutoRefresh() {
-  const sel = el('auto-refresh-select');
-  if (!sel) return;
-  if (sel.value === '0') {
-    sel.value = '2';
-    onAutoRefreshChange('2');
-  } else {
-    sel.value = '0';
-    onAutoRefreshChange('0');
   }
 }
 

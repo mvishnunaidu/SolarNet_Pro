@@ -17,7 +17,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <link rel="stylesheet" href="/static/css/style.css?v=44"/>
+  <link rel="stylesheet" href="/static/css/style.css?v=45"/>
   <style>
     .leaflet-control-attribution{display:none}
     #location-map{background:#e5e3df}
@@ -604,14 +604,6 @@
         </table>
       </div>
 
-      <!-- Hidden legacy elements for JS compatibility -->
-      <div style="display:none">
-        <span id="rf-mae">27.4</span><span id="rf-rmse">38.6</span><span id="rf-r2">95.3%</span>
-        <span id="xgb-mae">25.8</span><span id="xgb-rmse">36.1</span><span id="xgb-r2">95.8%</span>
-        <div id="panel-rf" class="tab-panel active"></div>
-        <div id="panel-xgb" class="tab-panel"></div>
-      </div>
-
       <div class="tab-row" style="margin-top:16px">
         <button class="tab active" id="tab-rf"  onclick="switchTab('rf')">Random Forest Weights</button>
         <button class="tab"        id="tab-xgb" onclick="switchTab('xgb')">XGBoost Weights</button>
@@ -980,6 +972,6 @@
   </footer>
 
 </div>
-<script src="/static/js/app.js?v=38"></script>
+<script src="/static/js/app.js?v=39"></script>
 </body>
 </html>
