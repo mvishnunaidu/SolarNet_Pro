@@ -2597,10 +2597,13 @@ footer {
   .logo-name { font-size: 1.22rem !important; }
   .logo-sub, .live-pill, .ar-countdown, .ar-divider { display: none !important; }
 
-  .ar-control-box { padding: 3px 6px 3px 8px; gap: 4px; }
-  .ar-select { font-size: 0.72rem; height: 24px; padding: 2px 12px 2px 2px; }
-  .theme-toggle-btn { width: 34px; height: 34px; font-size: 0.9rem; }
-  .mobile-nav-toggle { width: 36px; height: 36px; }
+  .ar-control-box { padding: 2px 4px 2px 6px; gap: 3px; height: 26px; }
+  .ar-pulse { width: 5px; height: 5px; }
+  .ar-select { font-size: 0.65rem; height: 20px; line-height: 20px; padding: 0 11px 0 2px; }
+  .ar-trigger-btn { width: 18px; height: 18px; }
+  .ar-trigger-btn svg { width: 10px; height: 10px; }
+  .theme-toggle-btn { width: 32px; height: 32px; font-size: 0.85rem; }
+  .mobile-nav-toggle { width: 34px; height: 34px; }
 
   .hero { padding: 4px 0 14px; }
   .hero-tag {
@@ -2848,6 +2851,10 @@ footer {
 /* ── Small Mobile Screens (<= 400px) ── */
 @media (max-width: 400px) {
   .logo-name { font-size: 1.12rem !important; }
+  .ar-control-box { padding: 2px 3px 2px 5px; gap: 2px; height: 24px; }
+  .ar-select { font-size: 0.62rem; height: 18px; line-height: 18px; padding: 0 10px 0 1px; }
+  .ar-trigger-btn { width: 16px; height: 16px; }
+  .ar-trigger-btn svg { width: 9px; height: 9px; }
   .hero-title { font-size: 1.55rem !important; }
   .hsp-val { font-size: 1.15rem !important; }
   .hsp-lbl { font-size: 0.52rem !important; }
